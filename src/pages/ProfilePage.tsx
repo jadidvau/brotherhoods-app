@@ -5,6 +5,7 @@ import {
   DownloadCloud,
   Droplets,
   Edit3,
+  FileCheck2,
   Globe,
   Lock,
   LogOut,
@@ -23,6 +24,7 @@ import { useLanguage } from '../context/LanguageContext';
 import { useTheme } from '../context/ThemeContext';
 import { useToast } from '../context/ToastContext';
 import { DigitalIdCard } from '../components/DigitalIdCard';
+import { EConsentProofModal } from '../components/EConsent';
 import { EmptyState } from '../components/EmptyState';
 import { PWAInstallButton } from '../components/PWAInstallButton';
 import { checkForRemoteUpdate } from '../services/updaterService';
@@ -43,6 +45,7 @@ export function ProfilePage({
   const { showToast } = useToast();
 
   const [editing, setEditing] = useState(false);
+  const [showConsent, setShowConsent] = useState(false);
   const [fullName, setFullName] = useState(profile?.fullName || '');
   const [presentAddress, setPresentAddress] = useState(profile?.presentAddress || '');
   const [bloodAvailable, setBloodAvailable] = useState(profile?.bloodDonation?.available ?? false);
@@ -214,6 +217,15 @@ export function ProfilePage({
           <span className="flex items-center gap-3"><Calendar className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />{t('meetingAttendance')}</span>
           <ChevronRight className="w-4 h-4 text-slate-400" />
         </button>
+        <button onClick={() => setShowConsent(true)} className="w-full min-h-[52px] px-4 flex items-center justify-between text-sm text-slate-800 dark:text-slate-200">
+          <span className="flex items-center gap-3"><FileCheck2 className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />{t('myEConsentTitle')}</span>
+          <span className="flex items-center gap-1.5 text-[11px] font-semibold">
+            {profile.consent?.accepted ? (
+              <span className="text-emerald-700 dark:text-emerald-400">✓ v{profile.consent.version}</span>
+            ) : null}
+            <ChevronRight className="w-4 h-4 text-slate-400" />
+          </span>
+        </button>
         <button onClick={() => navigate('blood')} className="w-full min-h-[52px] px-4 flex items-center justify-between text-sm text-slate-800 dark:text-slate-200">
           <span className="flex items-center gap-3"><Droplets className="w-4 h-4 text-rose-600 dark:text-rose-400" />{t('bloodDonorStatus')}</span>
           <span className="text-xs font-medium text-slate-500">
@@ -280,6 +292,15 @@ export function ProfilePage({
           </form>
         </div>
       )}
+
+      <EConsentProofModal
+        open={showConsent}
+        consent={profile.consent}
+        fallbackName={profile.fullName}
+        fallbackPhone={profile.mobile}
+        title={t('myEConsentTitle')}
+        onClose={() => setShowConsent(false)}
+      />
     </div>
   );
 }

@@ -13,6 +13,15 @@ export interface UserLocation {
   updatedAt?: string;
 }
 
+export interface MemberConsent {
+  accepted: boolean;
+  version: string;
+  acceptedAt?: unknown;
+  language: Language;
+  fullName: string;
+  phone: string;
+}
+
 export interface UserProfile {
   uid: string;
   fullName: string;
@@ -39,6 +48,7 @@ export interface UserProfile {
     lang: Language;
     theme: ThemeMode;
   };
+  consent?: MemberConsent;
   fcmToken?: string | null;
   createdAt?: unknown;
   updatedAt?: unknown;

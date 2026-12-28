@@ -4,6 +4,7 @@ import { DEFAULT_LOGO_URL } from '../config/appVersion';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import { useToast } from '../context/ToastContext';
+import { EConsentCard } from '../components/EConsent';
 import { bootstrapSuperAdmin } from '../services/adminActions';
 import { safeFileName, uploadFileToStorage } from '../services/storageService';
 import type { AppRoute, BloodGroup } from '../types';
@@ -11,7 +12,7 @@ import { BLOOD_GROUPS } from '../utils/format';
 import { formatFriendlyError } from '../utils/firestoreErrors';
 
 export function LoginPage({ navigate }: { navigate: (r: AppRoute) => void }) {
-  const { loginWithIdentifier, loginWithGoogle, sendReset, orgSettings } = useAuth();
+  const { loginWithIdentifier, loginWithGoogle, completeGoogleRegistration, logout, sendReset, orgSettings } = useAuth();
   const { lang, toggleLang, t } = useLanguage();
   const { showToast } = useToast();
 
@@ -20,6 +21,9 @@ export function LoginPage({ navigate }: { navigate: (r: AppRoute) => void }) {
   const [showPw, setShowPw] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
+  const [showGoogleConsent, setShowGoogleConsent] = useState(false);
+  const [googleConsentAccepted, setGoogleConsentAccepted] = useState(false);
+  const [googleConsentError, setGoogleConsentError] = useState('');
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -40,13 +44,49 @@ export function LoginPage({ navigate }: { navigate: (r: AppRoute) => void }) {
     setError('');
     setSubmitting(true);
     try {
-      await loginWithGoogle();
+      const result = await loginWithGoogle();
+      if (result === 'needs_consent') {
+        setGoogleConsentAccepted(false);
+        setGoogleConsentError('');
+        setShowGoogleConsent(true);
+        return;
+      }
       showToast(t('welcomeBack'), 'success');
       navigate('home');
     } catch (err) {
       setError(formatFriendlyError(err, lang, 'Google Sign-In failed.'));
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleConfirmGoogleConsent = async () => {
+    if (!googleConsentAccepted) {
+      setGoogleConsentError(t('eConsentRequiredError'));
+      return;
+    }
+    setSubmitting(true);
+    setGoogleConsentError('');
+    try {
+      await completeGoogleRegistration(true, lang);
+      setShowGoogleConsent(false);
+      showToast(t('applicationSubmitted'), 'success');
+      navigate('home');
+    } catch (err) {
+      setGoogleConsentError(formatFriendlyError(err, lang));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleCancelGoogleConsent = async () => {
+    setShowGoogleConsent(false);
+    setGoogleConsentAccepted(false);
+    setGoogleConsentError('');
+    try {
+      await logout();
+    } catch {
+      // ignore
     }
   };
 
@@ -188,6 +228,51 @@ export function LoginPage({ navigate }: { navigate: (r: AppRoute) => void }) {
           {t('applyMembership')}
         </button>
       </p>
+
+      {showGoogleConsent && (
+        <div className="fixed inset-0 z-[85] flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-sm p-4">
+          <div className="w-full max-w-[440px] max-h-[90dvh] overflow-y-auto rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 pb-safe space-y-4 animate-sheet-up shadow-2xl">
+            <div className="space-y-1">
+              <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
+                {t('googleConsentHeading')}
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                {t('googleConsentBody')}
+              </p>
+            </div>
+            <EConsentCard
+              accepted={googleConsentAccepted}
+              onChange={(checked) => {
+                setGoogleConsentAccepted(checked);
+                if (checked) setGoogleConsentError('');
+              }}
+              error={googleConsentError}
+            />
+            <div className="flex gap-2">
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={() => void handleCancelGoogleConsent()}
+                className="flex-1 min-h-[44px] rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-semibold"
+              >
+                {t('cancel')}
+              </button>
+              <button
+                type="button"
+                aria-disabled={!googleConsentAccepted || submitting}
+                onClick={() => void handleConfirmGoogleConsent()}
+                className={`flex-1 min-h-[44px] rounded-xl text-white text-xs font-semibold transition-all ${
+                  googleConsentAccepted && !submitting
+                    ? 'bg-emerald-800 hover:bg-emerald-900'
+                    : 'bg-emerald-800/45 cursor-not-allowed'
+                }`}
+              >
+                {submitting ? t('loading') : t('submitApplication')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -210,6 +295,8 @@ export function RegisterPage({ navigate }: { navigate: (r: AppRoute) => void }) 
   const [photoPreview, setPhotoPreview] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
+  const [consentAccepted, setConsentAccepted] = useState(false);
+  const [consentError, setConsentError] = useState('');
 
   const handlePhotoChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -221,6 +308,7 @@ export function RegisterPage({ navigate }: { navigate: (r: AppRoute) => void }) 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
+    setConsentError('');
     if (password.length < 6) {
       setError('Password must be at least 6 characters.');
       return;
@@ -231,6 +319,10 @@ export function RegisterPage({ navigate }: { navigate: (r: AppRoute) => void }) 
     }
     if (mobile.replace(/\D/g, '').length < 9) {
       setError('Please enter a valid mobile number.');
+      return;
+    }
+    if (!consentAccepted) {
+      setConsentError(t('eConsentRequiredError'));
       return;
     }
 
@@ -246,6 +338,8 @@ export function RegisterPage({ navigate }: { navigate: (r: AppRoute) => void }) 
         permanentAddress,
         password,
         photoUrl: null,
+        consentAccepted: true,
+        consentLanguage: lang,
       });
 
       if (photoFile) {
@@ -390,6 +484,15 @@ export function RegisterPage({ navigate }: { navigate: (r: AppRoute) => void }) 
           />
         </div>
 
+        <EConsentCard
+          accepted={consentAccepted}
+          onChange={(checked) => {
+            setConsentAccepted(checked);
+            if (checked) setConsentError('');
+          }}
+          error={consentError}
+        />
+
         {error && (
           <p className="text-xs font-medium text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-950/50 p-3 rounded-xl">
             {error}
@@ -398,10 +501,21 @@ export function RegisterPage({ navigate }: { navigate: (r: AppRoute) => void }) 
 
         <button
           type="submit"
+          aria-disabled={!consentAccepted || submitting}
           disabled={submitting}
-          className="w-full min-h-[48px] rounded-2xl bg-emerald-800 hover:bg-emerald-900 disabled:opacity-60 text-white text-sm font-semibold shadow-sm"
+          onClick={(e) => {
+            if (!consentAccepted) {
+              e.preventDefault();
+              setConsentError(t('eConsentRequiredError'));
+            }
+          }}
+          className={`w-full min-h-[48px] rounded-2xl text-white text-sm font-semibold shadow-sm transition-all ${
+            consentAccepted && !submitting
+              ? 'bg-emerald-800 hover:bg-emerald-900 active:scale-[0.98]'
+              : 'bg-emerald-800/45 cursor-not-allowed'
+          }`}
         >
-          {submitting ? t('loading') : t('applyMembership')}
+          {submitting ? t('loading') : t('submitApplication')}
         </button>
 
         <p className="text-center text-xs text-slate-600 dark:text-slate-400">

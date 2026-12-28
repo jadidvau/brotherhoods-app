@@ -120,6 +120,18 @@ service cloud.firestore {
       return data.keys().hasOnly(['bkash', 'nagad', 'rocket', 'bank', 'cash', 'updatedAt', 'updatedBy']);
     }
 
+    function isValidConsent(data) {
+      return data is map
+        && data.keys().hasAll(['accepted', 'version', 'acceptedAt', 'language', 'fullName', 'phone'])
+        && data.keys().hasOnly(['accepted', 'version', 'acceptedAt', 'language', 'fullName', 'phone'])
+        && data.accepted == true
+        && data.version is string && data.version.size() > 0 && data.version.size() <= 16
+        && data.acceptedAt == request.time
+        && data.language in ['en', 'bn']
+        && isStr(data.fullName, 120) && data.fullName.size() > 0
+        && isStr(data.phone, 32);
+    }
+
     function isValidUser(data, uid) {
       return data.keys().hasAll(['uid', 'fullName', 'mobile', 'bloodGroup', 'status', 'role'])
         && data.uid == uid
@@ -383,15 +395,32 @@ service cloud.firestore {
       allow list: if isAdmin() || (isSignedIn() && resource.data.uid == request.auth.uid);
       allow create: if isValidId(uid) && isSignedIn() && isValidUser(incoming(), uid) && (
         isAdmin() ||
-        (isOwner(uid) && incoming().role == 'applicant' && incoming().status == 'pending' && (!('designation' in incoming()) || incoming().designation == null))
+        (
+          isOwner(uid) &&
+          incoming().role == 'applicant' &&
+          incoming().status == 'pending' &&
+          (!('designation' in incoming()) || incoming().designation == null) &&
+          ('consent' in incoming()) &&
+          isValidConsent(incoming().consent)
+        )
       );
       allow update: if isValidId(uid) && isSignedIn() && isValidUser(incoming(), uid) && (
-        isAdmin() ||
+        (
+          isAdmin() &&
+          (
+            (!('consent' in existing()) && !('consent' in incoming())) ||
+            (('consent' in existing()) && ('consent' in incoming()) && incoming().consent == existing().consent)
+          )
+        ) ||
         (
           isOwner(uid) &&
           incoming().uid == existing().uid &&
           incoming().role == existing().role &&
           incoming().status == existing().status &&
+          (
+            (!('consent' in existing()) && !('consent' in incoming())) ||
+            (('consent' in existing()) && ('consent' in incoming()) && incoming().consent == existing().consent)
+          ) &&
           incoming().diff(existing()).affectedKeys().hasOnly([
             'fullName', 'fatherName', 'mobile', 'bloodGroup',
             'presentAddress', 'permanentAddress', 'photoUrl',

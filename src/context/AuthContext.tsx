@@ -23,8 +23,10 @@ import {
   where,
 } from 'firebase/firestore';
 import { auth, db, isFirebaseConfigured } from '../config/firebase';
+import { CONSENT_VERSION } from '../constants/consent';
 import type {
   BloodGroup,
+  Language,
   OrganizationSettings,
   PaymentMethodsSettings,
   UserProfile,
@@ -43,6 +45,8 @@ interface RegisterPayload {
   permanentAddress: string;
   password: string;
   photoUrl?: string | null;
+  consentAccepted: boolean;
+  consentLanguage: Language;
 }
 
 interface AuthContextValue {
@@ -58,7 +62,8 @@ interface AuthContextValue {
   refreshSettings: () => Promise<void>;
   refreshProfile: () => Promise<void>;
   loginWithIdentifier: (identifier: string, password: string) => Promise<void>;
-  loginWithGoogle: () => Promise<void>;
+  loginWithGoogle: () => Promise<'signed_in' | 'needs_consent'>;
+  completeGoogleRegistration: (consentAccepted: boolean, consentLanguage: Language) => Promise<void>;
   registerApplicant: (payload: RegisterPayload) => Promise<User>;
   sendReset: (emailOrMobile: string) => Promise<void>;
   logout: () => Promise<void>;
@@ -77,7 +82,8 @@ const AuthContext = createContext<AuthContextValue>({
   refreshSettings: async () => {},
   refreshProfile: async () => {},
   loginWithIdentifier: async () => {},
-  loginWithGoogle: async () => {},
+  loginWithGoogle: async () => 'signed_in',
+  completeGoogleRegistration: async () => {},
   registerApplicant: async () => {
     throw new Error('Auth not ready');
   },
@@ -248,45 +254,76 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     await signInWithEmailAndPassword(auth, email, password);
   };
 
-  const loginWithGoogle = async () => {
+  const loginWithGoogle = async (): Promise<'signed_in' | 'needs_consent'> => {
     if (!auth || !db) throw new Error('Firebase Auth not configured.');
     const provider = new GoogleAuthProvider();
     const cred = await signInWithPopup(auth, provider);
     const user = cred.user;
     const uSnap = await getDoc(doc(db, 'users', user.uid));
     if (!uSnap.exists()) {
-      await setDoc(doc(db, 'users', user.uid), {
-        uid: user.uid,
-        fullName: user.displayName || user.email?.split('@')[0] || 'Member',
-        mobile: user.phoneNumber || 'Not provided',
-        email: user.email || '',
-        bloodGroup: 'O+',
-        photoUrl: user.photoURL || null,
-        status: 'pending',
-        role: 'applicant',
-        designation: null,
-        bloodDonation: { available: false, lastDonatedDate: null, sharePhonePublic: false },
-        preferences: { lang: 'en', theme: 'light' },
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-      await setDoc(doc(db, 'public_members', user.uid), {
-        uid: user.uid,
-        fullName: user.displayName || user.email?.split('@')[0] || 'Member',
-        photoUrl: user.photoURL || null,
-        bloodGroup: 'O+',
-        status: 'pending',
-        role: 'applicant',
-        bloodAvailable: false,
-        updatedAt: serverTimestamp(),
-      });
+      setFirebaseUser(user);
+      setProfile(null);
+      return 'needs_consent';
     }
+    await loadUserProfile(user);
+    return 'signed_in';
+  };
+
+  const completeGoogleRegistration = async (
+    consentAccepted: boolean,
+    consentLanguage: Language
+  ): Promise<void> => {
+    if (!auth?.currentUser || !db) throw new Error('Firebase Auth not configured.');
+    if (!consentAccepted) {
+      throw new Error('You must accept the Member e-Consent Declaration.');
+    }
+    const user = auth.currentUser;
+    const fullName = (user.displayName || user.email?.split('@')[0] || 'Member').trim().slice(0, 120);
+    const phone = (user.phoneNumber || 'Not provided').trim().slice(0, 32);
+
+    await setDoc(doc(db, 'users', user.uid), {
+      uid: user.uid,
+      fullName,
+      mobile: phone,
+      email: user.email || '',
+      bloodGroup: 'O+',
+      photoUrl: user.photoURL || null,
+      status: 'pending',
+      role: 'applicant',
+      designation: null,
+      bloodDonation: { available: false, lastDonatedDate: null, sharePhonePublic: false },
+      preferences: { lang: consentLanguage, theme: 'light' },
+      consent: {
+        accepted: true,
+        version: CONSENT_VERSION,
+        acceptedAt: serverTimestamp(),
+        language: consentLanguage,
+        fullName,
+        phone,
+      },
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    await setDoc(doc(db, 'public_members', user.uid), {
+      uid: user.uid,
+      fullName,
+      photoUrl: user.photoURL || null,
+      bloodGroup: 'O+',
+      status: 'pending',
+      role: 'applicant',
+      bloodAvailable: false,
+      updatedAt: serverTimestamp(),
+    });
     await loadUserProfile(user);
   };
 
   const registerApplicant = async (payload: RegisterPayload): Promise<User> => {
     if (!auth || !db) throw new Error('Firebase not configured.');
+    if (!payload.consentAccepted) {
+      throw new Error('You must accept the Member e-Consent Declaration.');
+    }
     const cleanMobile = normalizeMobile(payload.mobile);
+    const cleanName = payload.fullName.trim().slice(0, 120);
     const authEmail = payload.email?.trim() ? payload.email.trim() : mobileToAuthEmail(cleanMobile);
 
     const cred = await createUserWithEmailAndPassword(auth, authEmail, payload.password);
@@ -294,26 +331,34 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
     await setDoc(doc(db, 'users', user.uid), {
       uid: user.uid,
-      fullName: payload.fullName.trim(),
-      fatherName: payload.fatherName.trim(),
+      fullName: cleanName,
+      fatherName: payload.fatherName.trim().slice(0, 120),
       mobile: cleanMobile,
       email: payload.email?.trim() || '',
       bloodGroup: payload.bloodGroup,
-      presentAddress: payload.presentAddress.trim(),
-      permanentAddress: payload.permanentAddress.trim(),
+      presentAddress: payload.presentAddress.trim().slice(0, 400),
+      permanentAddress: payload.permanentAddress.trim().slice(0, 400),
       photoUrl: payload.photoUrl || null,
       status: 'pending',
       role: 'applicant',
       designation: null,
       bloodDonation: { available: false, lastDonatedDate: null, sharePhonePublic: false },
-      preferences: { lang: 'en', theme: 'light' },
+      preferences: { lang: payload.consentLanguage, theme: 'light' },
+      consent: {
+        accepted: true,
+        version: CONSENT_VERSION,
+        acceptedAt: serverTimestamp(),
+        language: payload.consentLanguage,
+        fullName: cleanName,
+        phone: cleanMobile,
+      },
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
 
     await setDoc(doc(db, 'public_members', user.uid), {
       uid: user.uid,
-      fullName: payload.fullName.trim(),
+      fullName: cleanName,
       photoUrl: payload.photoUrl || null,
       bloodGroup: payload.bloodGroup,
       status: 'pending',
@@ -373,6 +418,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         },
         loginWithIdentifier,
         loginWithGoogle,
+        completeGoogleRegistration,
         registerApplicant,
         sendReset,
         logout,

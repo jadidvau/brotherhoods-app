@@ -65,7 +65,19 @@
         "email": { "type": "string", "maxLength": 200 },
         "bloodGroup": { "type": "string", "enum": ["A+", "A-", "B+", "B-", "O+", "O-", "AB+", "AB-"] },
         "status": { "type": "string", "enum": ["pending", "active", "inactive", "rejected"] },
-        "role": { "type": "string", "enum": ["applicant", "member", "committee", "admin", "super_admin"] }
+        "role": { "type": "string", "enum": ["applicant", "member", "committee", "admin", "super_admin"] },
+        "consent": {
+          "type": "object",
+          "properties": {
+            "accepted": { "type": "boolean" },
+            "version": { "type": "string", "maxLength": 16 },
+            "acceptedAt": { "type": "string" },
+            "language": { "type": "string", "enum": ["en", "bn"] },
+            "fullName": { "type": "string", "maxLength": 120 },
+            "phone": { "type": "string", "maxLength": 32 }
+          },
+          "required": ["accepted", "version", "acceptedAt", "language", "fullName", "phone"]
+        }
       },
       "required": ["uid", "fullName", "mobile", "bloodGroup", "status", "role"]
     },
