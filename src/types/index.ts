@@ -444,6 +444,7 @@ export type AppRoute =
   | 'members'
   | 'gallery'
   | 'about'
+  | 'developer'
   | 'ledger'
   | 'polls'
   | 'notifications'

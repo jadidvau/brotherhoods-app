@@ -4,6 +4,8 @@ import {
   Bell,
   Calendar,
   CheckCheck,
+  ChevronRight,
+  Code2,
   Download,
   Droplets,
   Image as ImageIcon,
@@ -1086,6 +1088,26 @@ export function AboutPage({ navigate }: { navigate: (r: AppRoute) => void }) {
           </p>
         </div>
       )}
+
+      {/* About Developer Footer Entry */}
+      <button
+        type="button"
+        onClick={() => navigate('developer')}
+        className="w-full rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-emerald-300 dark:hover:border-emerald-800 p-4 flex items-center gap-3.5 text-left transition-colors active:scale-[0.99]"
+      >
+        <div className="w-10 h-10 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 border border-amber-300/60 dark:border-amber-700/50 text-emerald-800 dark:text-amber-300 flex items-center justify-center shrink-0">
+          <Code2 className="w-5 h-5" />
+        </div>
+        <div className="min-w-0 flex-1">
+          <div className="text-sm font-bold text-slate-900 dark:text-slate-100">
+            {t('aboutDeveloper')}
+          </div>
+          <div className="text-xs text-slate-500 dark:text-slate-400 truncate">
+            {t('devFooterNote')}
+          </div>
+        </div>
+        <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+      </button>
     </div>
   );
 }

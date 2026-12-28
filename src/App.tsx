@@ -28,6 +28,7 @@ import { PollsPage } from './pages/PollsPage';
 import { ChatPage } from './pages/ChatPage';
 import { ProfilePage } from './pages/ProfilePage';
 import { AdminPage } from './pages/AdminPage';
+import { DeveloperPage } from './pages/DeveloperPage';
 import {
   AboutPage,
   BloodPage,
@@ -65,6 +66,7 @@ function AppShell() {
   const [availableRelease, setAvailableRelease] = useState<RemoteRelease | null>(null);
   const [hasActiveTicker, setHasActiveTicker] = useState(false);
   const [tickerNotice, setTickerNotice] = useState<NoticeItem | null>(null);
+  const [developerOrigin, setDeveloperOrigin] = useState<AppRoute>('profile');
 
   const routeRef = useRef<AppRoute>(route);
   const tickerNoticeRef = useRef<NoticeItem | null>(tickerNotice);
@@ -84,6 +86,9 @@ function AppShell() {
 
   const navigate = useCallback((r: AppRoute, replaceHistory = false) => {
     setTickerNotice(null);
+    if (r === 'developer' && routeRef.current !== 'developer') {
+      setDeveloperOrigin(routeRef.current === 'about' ? 'about' : 'profile');
+    }
     setRoute(r);
     try {
       if (replaceHistory) {
@@ -245,6 +250,8 @@ function AppShell() {
         return <GalleryPage navigate={navigate} />;
       case 'about':
         return <AboutPage navigate={navigate} />;
+      case 'developer':
+        return <DeveloperPage onBack={() => navigate(developerOrigin, true)} />;
       case 'ledger':
         return <LedgerPage navigate={navigate} />;
       case 'polls':

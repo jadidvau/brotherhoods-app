@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import {
   Calendar,
   ChevronRight,
+  Code2,
   DownloadCloud,
   Droplets,
   Edit3,
@@ -246,6 +247,13 @@ export function ProfilePage({
         <button onClick={() => void handleCheckUpdate()} className="w-full min-h-[52px] px-4 flex items-center justify-between text-sm text-slate-800 dark:text-slate-200">
           <span className="flex items-center gap-3"><DownloadCloud className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />{t('checkForUpdates')}</span>
           <span className="text-xs font-mono-data text-slate-500">{checkingUpdate ? '...' : `v${APP_VERSION_NAME}`}</span>
+        </button>
+        <button onClick={() => navigate('developer')} className="w-full min-h-[52px] px-4 flex items-center justify-between text-sm text-slate-800 dark:text-slate-200">
+          <span className="flex items-center gap-3"><Code2 className="w-4 h-4 text-amber-600 dark:text-amber-400" />{t('aboutDeveloper')}</span>
+          <span className="flex items-center gap-1.5 text-xs text-slate-500">
+            <span>Jadid Mollik</span>
+            <ChevronRight className="w-4 h-4 text-slate-400" />
+          </span>
         </button>
       </div>
 
