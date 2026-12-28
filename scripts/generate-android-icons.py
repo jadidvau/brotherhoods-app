@@ -2,8 +2,8 @@
 """
 Replaces default Capacitor placeholder icons & splash screens with the
 Brotherhood'S emblem asset across all Android density buckets.
+Removes any stale .webp launcher icons and writes explicit adaptive icon XMLs.
 """
-import os
 import sys
 from pathlib import Path
 
@@ -42,7 +42,6 @@ def pick_source() -> Path:
 
 
 def make_round_icon(img: Image.Image, size: int) -> Image.Image:
-    # Supersample mask for crisp anti-aliased circle edges
     scale = 4
     base = img.convert("RGBA").resize((size, size), Image.Resampling.LANCZOS)
     mask = Image.new("L", (size * scale, size * scale), 0)
@@ -55,7 +54,6 @@ def make_round_icon(img: Image.Image, size: int) -> Image.Image:
 
 
 def make_adaptive_foreground(img: Image.Image, size: int, bg_rgb: tuple[int, int, int]) -> Image.Image:
-    # Keep emblem comfortably inside the 66dp/108dp adaptive icon safe zone
     canvas = Image.new("RGBA", (size, size), (bg_rgb[0], bg_rgb[1], bg_rgb[2], 255))
     inner = int(round(size * 0.72))
     resized = img.convert("RGBA").resize((inner, inner), Image.Resampling.LANCZOS)
@@ -79,12 +77,16 @@ def main() -> None:
     bg_hex = f"#{bg_rgb[0]:02X}{bg_rgb[1]:02X}{bg_rgb[2]:02X}"
     print(f"Sampled emblem background color: {bg_hex}")
 
+    # Remove any default .webp launcher icons that could override our PNGs
+    for webp in RES_DIR.rglob("ic_launcher*.webp"):
+        print(f"Removing default icon: {webp}")
+        webp.unlink()
+
     # Legacy launcher icons (square + round)
     for folder, size in LEGACY_SIZES.items():
         d = RES_DIR / folder
         d.mkdir(parents=True, exist_ok=True)
-        square = src.resize((size, size), Image.Resampling.LANCZOS)
-        square.save(d / "ic_launcher.png", "PNG")
+        src.resize((size, size), Image.Resampling.LANCZOS).save(d / "ic_launcher.png", "PNG")
         make_round_icon(src, size).save(d / "ic_launcher_round.png", "PNG")
 
     # Adaptive foreground layers
@@ -95,11 +97,24 @@ def main() -> None:
             d / "ic_launcher_foreground.png", "PNG"
         )
 
+    # Explicit adaptive icon XMLs so Android 8+ never falls back to a drawable placeholder
+    anydpi_dir = RES_DIR / "mipmap-anydpi-v26"
+    anydpi_dir.mkdir(parents=True, exist_ok=True)
+    adaptive_xml = (
+        '<?xml version="1.0" encoding="utf-8"?>\n'
+        '<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">\n'
+        '    <background android:drawable="@color/ic_launcher_background"/>\n'
+        '    <foreground android:drawable="@mipmap/ic_launcher_foreground"/>\n'
+        '    <monochrome android:drawable="@mipmap/ic_launcher_foreground"/>\n'
+        '</adaptive-icon>\n'
+    )
+    (anydpi_dir / "ic_launcher.xml").write_text(adaptive_xml, encoding="utf-8")
+    (anydpi_dir / "ic_launcher_round.xml").write_text(adaptive_xml, encoding="utf-8")
+
     # Adaptive background color XML
     values_dir = RES_DIR / "values"
     values_dir.mkdir(parents=True, exist_ok=True)
-    bg_xml = values_dir / "ic_launcher_background.xml"
-    bg_xml.write_text(
+    (values_dir / "ic_launcher_background.xml").write_text(
         '<?xml version="1.0" encoding="utf-8"?>\n'
         "<resources>\n"
         f'    <color name="ic_launcher_background">{bg_hex}</color>\n'
@@ -122,7 +137,17 @@ def main() -> None:
         except Exception as exc:
             print(f"WARN: skipped {splash_path}: {exc}")
 
-    print(f"Done. Generated all mipmap launcher icons and updated {splash_count} splash screens.")
+    # Verify critical icons exist
+    for check in [
+        RES_DIR / "mipmap-xxxhdpi/ic_launcher.png",
+        RES_DIR / "mipmap-xxxhdpi/ic_launcher_foreground.png",
+        anydpi_dir / "ic_launcher.xml",
+    ]:
+        if not check.exists():
+            print(f"ERROR: Missing expected icon output {check}", file=sys.stderr)
+            sys.exit(1)
+
+    print(f"Done. Generated all Brotherhood'S launcher icons, adaptive XMLs, and {splash_count} splash screens.")
 
 
 if __name__ == "__main__":

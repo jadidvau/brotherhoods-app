@@ -2,11 +2,20 @@
   "appId": "com.brotherhoods.app",
   "appName": "Brotherhood'S",
   "webDir": "dist",
+  "backgroundColor": "#064E3B",
+  "android": {
+    "backgroundColor": "#064E3B"
+  },
   "server": {
     "androidScheme": "https",
     "cleartext": false
   },
   "plugins": {
+    "StatusBar": {
+      "overlaysWebView": false,
+      "backgroundColor": "#064E3B",
+      "style": "DARK"
+    },
     "SplashScreen": {
       "launchShowDuration": 1500,
       "launchAutoHide": true,

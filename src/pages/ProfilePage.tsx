@@ -215,8 +215,8 @@ export function ProfilePage({
   };
 
   return (
-    <div className="p-4 pb-8 space-y-5 animate-fade-up">
-      <div className="flex items-center justify-between">
+    <div className="pb-8 animate-fade-up">
+      <div className="sticky-safe-header bg-slate-50/95 dark:bg-slate-950/95 backdrop-blur-md border-b border-slate-200/70 dark:border-slate-800/70 px-4 pb-3 flex items-center justify-between">
         <h1 className="text-lg font-bold text-slate-900 dark:text-slate-100">{t('navProfile')}</h1>
         <button
           onClick={() => {
@@ -233,6 +233,7 @@ export function ProfilePage({
           {t('editProfile')}
         </button>
       </div>
+      <div className="p-4 space-y-5">
 
       {/* Digital Member ID Card */}
       <DigitalIdCard user={profile} org={orgSettings} />
@@ -429,6 +430,7 @@ export function ProfilePage({
         title={t('myEConsentTitle')}
         onClose={() => setShowConsent(false)}
       />
+      </div>
     </div>
   );
 }

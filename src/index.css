@@ -116,7 +116,29 @@
 }
 
 .pt-safe {
-  padding-top: env(safe-area-inset-top);
+  padding-top: max(env(safe-area-inset-top), 12px);
+}
+
+.sticky-safe-header {
+  position: sticky;
+  top: 0;
+  z-index: 30;
+  padding-top: max(env(safe-area-inset-top), 12px);
+}
+
+/* Subtle WhatsApp-style emerald geometric doodle tile wallpaper */
+.chat-wallpaper {
+  background-color: #edf3f0;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='96' height='96' viewBox='0 0 96 96' fill='none'%3E%3Cg stroke='%23064e3b' stroke-width='1.1' stroke-linecap='round' stroke-linejoin='round' opacity='0.065'%3E%3Cpath d='M18 14h14a4 4 0 0 1 4 4v8a4 4 0 0 1-4 4H22l-5 4v-4a3 3 0 0 1-3-3v-9a4 4 0 0 1 4-4Z'/%3E%3Cpath d='M68 16l3 6 6 3-6 3-3 6-3-6-6-3 6-3 3-6Z'/%3E%3Ccircle cx='24' cy='66' r='8'/%3E%3Cpath d='M24 58v16M16 66h16'/%3E%3Cpath d='M66 56l10 4v7c0 6-4.2 10.6-10 12.5-5.8-1.9-10-6.5-10-12.5v-7l10-4Z'/%3E%3Cpath d='M48 38l3 3-3 3-3-3 3-3Z'/%3E%3Cpath d='M44 76c3-3 7-3 10 0'/%3E%3Ccircle cx='48' cy='14' r='2.2'/%3E%3C/g%3E%3C/svg%3E");
+  background-repeat: repeat;
+  background-size: 96px 96px;
+}
+
+.dark .chat-wallpaper {
+  background-color: #071310;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='96' height='96' viewBox='0 0 96 96' fill='none'%3E%3Cg stroke='%2334d399' stroke-width='1.1' stroke-linecap='round' stroke-linejoin='round' opacity='0.06'%3E%3Cpath d='M18 14h14a4 4 0 0 1 4 4v8a4 4 0 0 1-4 4H22l-5 4v-4a3 3 0 0 1-3-3v-9a4 4 0 0 1 4-4Z'/%3E%3Cpath d='M68 16l3 6 6 3-6 3-3 6-3-6-6-3 6-3 3-6Z'/%3E%3Ccircle cx='24' cy='66' r='8'/%3E%3Cpath d='M24 58v16M16 66h16'/%3E%3Cpath d='M66 56l10 4v7c0 6-4.2 10.6-10 12.5-5.8-1.9-10-6.5-10-12.5v-7l10-4Z'/%3E%3Cpath d='M48 38l3 3-3 3-3-3 3-3Z'/%3E%3Cpath d='M44 76c3-3 7-3 10 0'/%3E%3Ccircle cx='48' cy='14' r='2.2'/%3E%3C/g%3E%3C/svg%3E");
+  background-repeat: repeat;
+  background-size: 96px 96px;
 }
 
 /* Subtle custom scrollbars for chat & lists */

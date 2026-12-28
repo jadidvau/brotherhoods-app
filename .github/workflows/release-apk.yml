@@ -132,7 +132,14 @@ jobs:
           cat <<'EOF' > "$JAVA_DIR/MainActivity.java"
           package com.brotherhoods.app;
 
+          import android.graphics.Color;
           import android.os.Bundle;
+          import android.view.View;
+          import android.view.Window;
+          import androidx.core.graphics.Insets;
+          import androidx.core.view.ViewCompat;
+          import androidx.core.view.WindowInsetsCompat;
+          import androidx.core.view.WindowInsetsControllerCompat;
           import com.getcapacitor.BridgeActivity;
 
           public class MainActivity extends BridgeActivity {
@@ -140,8 +147,62 @@ jobs:
               public void onCreate(Bundle savedInstanceState) {
                   registerPlugin(ApkInstallerPlugin.class);
                   super.onCreate(savedInstanceState);
+
+                  Window window = getWindow();
+                  int emerald = Color.parseColor("#064E3B");
+                  window.setStatusBarColor(emerald);
+                  window.setNavigationBarColor(emerald);
+                  window.getDecorView().setBackgroundColor(emerald);
+
+                  WindowInsetsControllerCompat controller =
+                      new WindowInsetsControllerCompat(window, window.getDecorView());
+                  controller.setAppearanceLightStatusBars(false);
+                  controller.setAppearanceLightNavigationBars(false);
+
+                  View content = findViewById(android.R.id.content);
+                  if (content != null) {
+                      content.setBackgroundColor(emerald);
+                      ViewCompat.setOnApplyWindowInsetsListener(content, (v, windowInsets) -> {
+                          Insets insets = windowInsets.getInsets(
+                              WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout()
+                          );
+                          v.setPadding(insets.left, insets.top, insets.right, insets.bottom);
+                          return WindowInsetsCompat.CONSUMED;
+                      });
+                  }
               }
           }
+          EOF
+
+          mkdir -p android/app/src/main/res/values
+          cat <<'EOF' > android/app/src/main/res/values/styles.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources xmlns:tools="http://schemas.android.com/tools">
+              <style name="AppTheme" parent="Theme.AppCompat.Light.DarkActionBar">
+                  <item name="colorPrimary">#064E3B</item>
+                  <item name="colorPrimaryDark">#042F24</item>
+                  <item name="colorAccent">#D4AF37</item>
+                  <item name="android:statusBarColor">#064E3B</item>
+                  <item name="android:navigationBarColor">#064E3B</item>
+                  <item name="android:windowLightStatusBar">false</item>
+                  <item name="android:windowOptOutEdgeToEdgeEnforcement" tools:targetApi="35">true</item>
+              </style>
+              <style name="AppTheme.NoActionBar" parent="Theme.AppCompat.DayNight.NoActionBar">
+                  <item name="windowActionBar">false</item>
+                  <item name="windowNoTitle">true</item>
+                  <item name="android:background">@null</item>
+                  <item name="android:statusBarColor">#064E3B</item>
+                  <item name="android:navigationBarColor">#064E3B</item>
+                  <item name="android:windowLightStatusBar">false</item>
+                  <item name="android:windowOptOutEdgeToEdgeEnforcement" tools:targetApi="35">true</item>
+              </style>
+              <style name="AppTheme.NoActionBarLaunch" parent="Theme.SplashScreen">
+                  <item name="android:background">@drawable/splash</item>
+                  <item name="android:statusBarColor">#064E3B</item>
+                  <item name="android:navigationBarColor">#064E3B</item>
+                  <item name="android:windowLightStatusBar">false</item>
+              </style>
+          </resources>
           EOF
 
           MANIFEST="android/app/src/main/AndroidManifest.xml"

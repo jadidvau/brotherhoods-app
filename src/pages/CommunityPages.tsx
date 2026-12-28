@@ -67,12 +67,36 @@ import {
   toLocalDigits,
 } from '../utils/format';
 
-export function NoticesPage({ navigate }: { navigate: (r: AppRoute) => void }) {
+function toDatetimeLocalPlusHours(hours: number): string {
+  const d = new Date(Date.now() + hours * 3600 * 1000);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+export function NoticesPage({
+  hasActiveTicker = false,
+}: {
+  navigate: (r: AppRoute) => void;
+  hasActiveTicker?: boolean;
+}) {
+  const { firebaseUser, profile, isAdmin } = useAuth();
   const { lang, t } = useLanguage();
+  const { showToast } = useToast();
   const [notices, setNotices] = useState<NoticeItem[]>([]);
   const [loading, setLoading] = useState(Boolean(db));
   const [filter, setFilter] = useState<'all' | 'urgent' | 'meeting' | 'event'>('all');
   const [selected, setSelected] = useState<NoticeItem | null>(null);
+
+  // Quick Post Notice modal state (admin)
+  const [showPostModal, setShowPostModal] = useState(false);
+  const [titleEn, setTitleEn] = useState('');
+  const [titleBn, setTitleBn] = useState('');
+  const [bodyEn, setBodyEn] = useState('');
+  const [bodyBn, setBodyBn] = useState('');
+  const [category, setCategory] = useState<'urgent' | 'meeting' | 'event' | 'general'>('general');
+  const [showInTicker, setShowInTicker] = useState(false);
+  const [tickerExpiresAt, setTickerExpiresAt] = useState(() => toDatetimeLocalPlusHours(24));
+  const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     if (!db) {
@@ -89,73 +113,280 @@ export function NoticesPage({ navigate }: { navigate: (r: AppRoute) => void }) {
     );
   }, []);
 
+  const resetForm = () => {
+    setTitleEn('');
+    setTitleBn('');
+    setBodyEn('');
+    setBodyBn('');
+    setCategory('general');
+    setShowInTicker(false);
+    setTickerExpiresAt(toDatetimeLocalPlusHours(24));
+  };
+
+  const handlePostNotice = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!db || !firebaseUser?.uid || !isAdmin) return;
+    if (!titleEn.trim() || !bodyEn.trim()) {
+      showToast(t('validationRequired'), 'error');
+      return;
+    }
+    let expiresIso: string | null = null;
+    if (showInTicker) {
+      const dt = new Date(tickerExpiresAt);
+      if (!tickerExpiresAt || Number.isNaN(dt.getTime())) {
+        showToast(t('tickerExpiryRequired'), 'error');
+        return;
+      }
+      expiresIso = dt.toISOString();
+    }
+
+    setSaving(true);
+    try {
+      const tEn = titleEn.trim();
+      const tBn = titleBn.trim() || tEn;
+      const bEn = bodyEn.trim();
+      const bBn = bodyBn.trim() || bEn;
+      await addDoc(collection(db, 'notices'), {
+        title: tEn,
+        titleBn: tBn,
+        body: bEn,
+        bodyBn: bBn,
+        category,
+        showInTicker: Boolean(showInTicker),
+        tickerText: null,
+        tickerExpiresAt: showInTicker ? expiresIso : null,
+        createdBy: firebaseUser.uid,
+        createdByName: profile?.fullName || 'Admin',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      await addDoc(collection(db, 'notifications'), {
+        targetUid: 'all',
+        titleEn: tEn,
+        titleBn: tBn,
+        bodyEn: bEn.slice(0, 140),
+        bodyBn: bBn.slice(0, 140),
+        category: 'notice',
+        linkTab: 'notices',
+        read: false,
+        createdAt: serverTimestamp(),
+      });
+      showToast(t('noticePublished'), 'success');
+      resetForm();
+      setShowPostModal(false);
+    } catch (err) {
+      showToast(formatFriendlyError(err, lang), 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const filtered = filter === 'all' ? notices : notices.filter((n) => n.category === filter);
   const now = Date.now();
+  const fabBottomClass = hasActiveTicker
+    ? 'bottom-[calc(7.5rem+max(env(safe-area-inset-bottom),0.5rem))]'
+    : 'bottom-[calc(5.25rem+max(env(safe-area-inset-bottom),0.5rem))]';
 
   return (
-    <div className="p-4 pb-8 space-y-4 animate-fade-up">
-      <div className="flex items-center justify-between">
-        <button onClick={() => navigate('home')} className="min-h-[40px] px-2 -ml-2 flex items-center gap-1 text-sm text-slate-600 dark:text-slate-300">
-          <ArrowLeft className="w-4 h-4" />
-          {t('back')}
-        </button>
-        <h1 className="text-base font-bold text-slate-900 dark:text-slate-100">{t('navNotices')}</h1>
-        <div className="w-12" />
+    <div className="pb-8 animate-fade-up">
+      <div className="sticky-safe-header bg-slate-50/95 dark:bg-slate-950/95 backdrop-blur-md border-b border-slate-200/70 dark:border-slate-800/70 px-4 pb-3 flex items-center justify-between gap-2">
+        <h1 className="text-lg font-bold text-slate-900 dark:text-slate-100">{t('navNotices')}</h1>
+        <span className="text-xs font-semibold text-slate-500 dark:text-slate-400 tabular-nums">
+          {toLocalDigits(filtered.length, lang)}
+        </span>
       </div>
 
-      <div className="flex gap-1.5 overflow-x-auto no-scrollbar pb-1">
-        {(['all', 'urgent', 'meeting', 'event'] as const).map((cat) => (
-          <button
-            key={cat}
-            onClick={() => setFilter(cat)}
-            className={`min-h-[36px] px-4 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
-              filter === cat
-                ? 'bg-emerald-800 text-white'
-                : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300'
-            }`}
-          >
-            {t(cat)}
-          </button>
-        ))}
-      </div>
+      <div className="p-4 space-y-4">
+        <div className="flex gap-1.5 overflow-x-auto no-scrollbar pb-1">
+          {(['all', 'urgent', 'meeting', 'event'] as const).map((cat) => (
+            <button
+              key={cat}
+              onClick={() => setFilter(cat)}
+              className={`min-h-[36px] px-4 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                filter === cat
+                  ? 'bg-emerald-800 text-white'
+                  : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300'
+              }`}
+            >
+              {t(cat)}
+            </button>
+          ))}
+        </div>
 
-      {loading ? (
-        <CardSkeleton rows={3} />
-      ) : filtered.length === 0 ? (
-        <EmptyState icon={Bell} title={t('noNoticesYet')} />
-      ) : (
-        <div className="space-y-3">
-          {filtered.map((n) => {
-            const isLive = Boolean(
-              n.showInTicker && n.tickerExpiresAt && new Date(n.tickerExpiresAt).getTime() > now
-            );
-            return (
-              <button
-                key={n.id}
-                onClick={() => setSelected(n)}
-                className="w-full text-left rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-4 space-y-1.5 hover:border-emerald-600/40 transition-colors active:scale-[0.99]"
-              >
-                <div className="flex flex-wrap items-center gap-2 text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                  <span className={`inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-extrabold uppercase tracking-wide ${getNoticeCategoryBadge(n.category)}`}>
-                    {t(n.category)}
-                  </span>
-                  {isLive && (
-                    <span className="inline-flex items-center gap-1 text-[10px] font-bold text-rose-600 dark:text-rose-400">
-                      <span className="w-1.5 h-1.5 rounded-full bg-rose-600 animate-pulse" />
-                      {t('liveLabel')}
+        {loading ? (
+          <CardSkeleton rows={3} />
+        ) : filtered.length === 0 ? (
+          <EmptyState icon={Bell} title={t('noNoticesYet')} />
+        ) : (
+          <div className="space-y-3">
+            {filtered.map((n) => {
+              const isLive = Boolean(
+                n.showInTicker && n.tickerExpiresAt && new Date(n.tickerExpiresAt).getTime() > now
+              );
+              return (
+                <button
+                  key={n.id}
+                  onClick={() => setSelected(n)}
+                  className="w-full text-left rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-4 space-y-1.5 hover:border-emerald-600/40 transition-colors active:scale-[0.99]"
+                >
+                  <div className="flex flex-wrap items-center gap-2 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                    <span className={`inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-extrabold uppercase tracking-wide ${getNoticeCategoryBadge(n.category)}`}>
+                      {t(n.category)}
                     </span>
-                  )}
-                  <span>{formatDate(n.createdAt, lang)}</span>
-                </div>
-                <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                  {lang === 'bn' ? n.titleBn || n.title : n.title}
-                </h3>
-                <p className="text-xs text-slate-600 dark:text-slate-400 line-clamp-2">
-                  {lang === 'bn' ? n.bodyBn || n.body : n.body}
-                </p>
+                    {isLive && (
+                      <span className="inline-flex items-center gap-1 text-[10px] font-bold text-rose-600 dark:text-rose-400">
+                        <span className="w-1.5 h-1.5 rounded-full bg-rose-600 animate-pulse" />
+                        {t('liveLabel')}
+                      </span>
+                    )}
+                    <span>{formatDate(n.createdAt, lang)}</span>
+                  </div>
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                    {lang === 'bn' ? n.titleBn || n.title : n.title}
+                  </h3>
+                  <p className="text-xs text-slate-600 dark:text-slate-400 line-clamp-2">
+                    {lang === 'bn' ? n.bodyBn || n.body : n.body}
+                  </p>
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {isAdmin && (
+        <button
+          type="button"
+          onClick={() => {
+            resetForm();
+            setShowPostModal(true);
+          }}
+          aria-label={t('postNotice')}
+          title={t('postNotice')}
+          className={`fixed right-[max(1rem,calc(50%-240px+1rem))] ${fabBottomClass} z-30 w-13 h-13 rounded-2xl bg-emerald-800 hover:bg-emerald-900 active:scale-95 text-white border border-amber-300/50 shadow-lg shadow-emerald-950/35 flex items-center justify-center transition-all`}
+        >
+          <Plus className="w-6 h-6" strokeWidth={2.5} />
+        </button>
+      )}
+
+      {showPostModal && (
+        <div
+          className="fixed inset-0 z-[75] flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-sm"
+          onClick={() => !saving && setShowPostModal(false)}
+        >
+          <form
+            onSubmit={handlePostNotice}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-[460px] rounded-t-3xl sm:rounded-3xl bg-white dark:bg-slate-900 p-5 space-y-3 animate-sheet-up max-h-[90dvh] overflow-y-auto pb-safe"
+          >
+            <div className="flex items-center justify-between">
+              <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">{t('postNotice')}</h2>
+              <button
+                type="button"
+                onClick={() => setShowPostModal(false)}
+                className="w-9 h-9 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center"
+                aria-label={t('close')}
+              >
+                <X className="w-4 h-4" />
               </button>
-            );
-          })}
+            </div>
+            <input
+              required
+              value={titleEn}
+              onChange={(e) => setTitleEn(e.target.value)}
+              placeholder={lang === 'bn' ? 'শিরোনাম (ইংরেজি) *' : 'Title (EN) *'}
+              className="w-full min-h-[44px] px-4 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm text-slate-900 dark:text-slate-100"
+            />
+            <input
+              value={titleBn}
+              onChange={(e) => setTitleBn(e.target.value)}
+              placeholder={lang === 'bn' ? 'শিরোনাম (বাংলা, ঐচ্ছিক)' : 'Title (BN, optional)'}
+              className="w-full min-h-[44px] px-4 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm text-slate-900 dark:text-slate-100"
+            />
+            <select
+              value={category}
+              onChange={(e) => {
+                const v = e.target.value as 'urgent' | 'meeting' | 'event' | 'general';
+                setCategory(v);
+                if (v === 'urgent' && !showInTicker) {
+                  setShowInTicker(true);
+                  setTickerExpiresAt(toDatetimeLocalPlusHours(24));
+                }
+              }}
+              className="w-full min-h-[44px] px-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm text-slate-900 dark:text-slate-100"
+            >
+              <option value="general">{t('general')}</option>
+              <option value="urgent">{t('urgent')}</option>
+              <option value="meeting">{t('meeting')}</option>
+              <option value="event">{t('event')}</option>
+            </select>
+            <textarea
+              required
+              rows={3}
+              value={bodyEn}
+              onChange={(e) => setBodyEn(e.target.value)}
+              placeholder={lang === 'bn' ? 'নোটিশের বিবরণ (ইংরেজি) *' : 'Notice details (EN) *'}
+              className="w-full p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm text-slate-900 dark:text-slate-100"
+            />
+            <textarea
+              rows={2}
+              value={bodyBn}
+              onChange={(e) => setBodyBn(e.target.value)}
+              placeholder={lang === 'bn' ? 'নোটিশের বিবরণ (বাংলা, ঐচ্ছিক)' : 'Notice details (BN, optional)'}
+              className="w-full p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm text-slate-900 dark:text-slate-100"
+            />
+            <div className="rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 p-3 space-y-2.5">
+              <label className="flex items-center justify-between gap-2 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer">
+                <span>{t('showInTicker')}</span>
+                <input
+                  type="checkbox"
+                  checked={showInTicker}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    setShowInTicker(checked);
+                    if (checked && !tickerExpiresAt) {
+                      setTickerExpiresAt(toDatetimeLocalPlusHours(24));
+                    }
+                  }}
+                  className="w-4 h-4 accent-emerald-700"
+                />
+              </label>
+              {showInTicker && (
+                <div className="space-y-2">
+                  <div className="flex gap-1.5">
+                    {[
+                      { label: '24h', hours: 24 },
+                      { label: '3d', hours: 72 },
+                      { label: '7d', hours: 168 },
+                    ].map((preset) => (
+                      <button
+                        key={preset.label}
+                        type="button"
+                        onClick={() => setTickerExpiresAt(toDatetimeLocalPlusHours(preset.hours))}
+                        className="min-h-[30px] px-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[11px] font-semibold text-slate-700 dark:text-slate-300"
+                      >
+                        +{preset.label}
+                      </button>
+                    ))}
+                  </div>
+                  <input
+                    type="datetime-local"
+                    required={showInTicker}
+                    value={tickerExpiresAt}
+                    onChange={(e) => setTickerExpiresAt(e.target.value)}
+                    className="w-full min-h-[40px] px-3 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-slate-100"
+                  />
+                </div>
+              )}
+            </div>
+            <button
+              type="submit"
+              disabled={saving}
+              className="w-full min-h-[46px] rounded-2xl bg-emerald-800 hover:bg-emerald-900 disabled:opacity-50 text-white text-sm font-semibold transition-colors"
+            >
+              {saving ? t('loading') : t('postNotice')}
+            </button>
+          </form>
         </div>
       )}
 
@@ -164,13 +395,30 @@ export function NoticesPage({ navigate }: { navigate: (r: AppRoute) => void }) {
   );
 }
 
-export function EventsPage({ navigate }: { navigate: (r: AppRoute) => void }) {
-  const { firebaseUser, profile, isActiveMember } = useAuth();
+export function EventsPage({
+  navigate,
+  hasActiveTicker = false,
+}: {
+  navigate: (r: AppRoute) => void;
+  hasActiveTicker?: boolean;
+}) {
+  const { firebaseUser, profile, isAdmin, isActiveMember } = useAuth();
   const { lang, t } = useLanguage();
   const { showToast } = useToast();
   const [events, setEvents] = useState<EventItem[]>([]);
   const [loading, setLoading] = useState(Boolean(db));
   const [tab, setTab] = useState<'upcoming' | 'past'>('upcoming');
+
+  // Quick Add Event modal state (admin)
+  const [showAddModal, setShowAddModal] = useState(false);
+  const [titleEn, setTitleEn] = useState('');
+  const [titleBn, setTitleBn] = useState('');
+  const [date, setDate] = useState('');
+  const [time, setTime] = useState('');
+  const [location, setLocation] = useState('');
+  const [description, setDescription] = useState('');
+  const [status, setStatus] = useState<'upcoming' | 'past'>('upcoming');
+  const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     if (!db) {
@@ -186,6 +434,49 @@ export function EventsPage({ navigate }: { navigate: (r: AppRoute) => void }) {
       () => setLoading(false)
     );
   }, []);
+
+  const resetEventForm = () => {
+    setTitleEn('');
+    setTitleBn('');
+    setDate('');
+    setTime('');
+    setLocation('');
+    setDescription('');
+    setStatus('upcoming');
+  };
+
+  const handleAddEvent = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!db || !firebaseUser?.uid || !isAdmin) return;
+    if (!titleEn.trim() || !date.trim()) {
+      showToast(t('validationRequired'), 'error');
+      return;
+    }
+    setSaving(true);
+    try {
+      await addDoc(collection(db, 'events'), {
+        title: titleEn.trim(),
+        titleBn: titleBn.trim() || titleEn.trim(),
+        description: description.trim(),
+        date: date.trim(),
+        time: time.trim(),
+        location: location.trim(),
+        status,
+        rsvpCount: 0,
+        createdBy: firebaseUser.uid,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      showToast(lang === 'bn' ? 'ইভেন্ট যুক্ত হয়েছে।' : 'Event added.', 'success');
+      setTab(status);
+      resetEventForm();
+      setShowAddModal(false);
+    } catch (err) {
+      showToast(formatFriendlyError(err, lang), 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
 
   const rsvp = async (ev: EventItem, response: 'going' | 'maybe' | 'not_going') => {
     if (!db || !firebaseUser?.uid || !ev.id) {
@@ -216,10 +507,13 @@ export function EventsPage({ navigate }: { navigate: (r: AppRoute) => void }) {
   };
 
   const filtered = events.filter((e) => e.status === tab);
+  const fabBottomClass = hasActiveTicker
+    ? 'bottom-[calc(7.5rem+max(env(safe-area-inset-bottom),0.5rem))]'
+    : 'bottom-[calc(5.25rem+max(env(safe-area-inset-bottom),0.5rem))]';
 
   return (
-    <div className="p-4 pb-8 space-y-4 animate-fade-up">
-      <div className="flex items-center justify-between">
+    <div className="pb-8 animate-fade-up">
+      <div className="sticky-safe-header bg-slate-50/95 dark:bg-slate-950/95 backdrop-blur-md border-b border-slate-200/70 dark:border-slate-800/70 px-4 pb-3 flex items-center justify-between">
         <button onClick={() => navigate('home')} className="min-h-[40px] px-2 -ml-2 flex items-center gap-1 text-sm text-slate-600 dark:text-slate-300">
           <ArrowLeft className="w-4 h-4" />
           {t('back')}
@@ -228,59 +522,159 @@ export function EventsPage({ navigate }: { navigate: (r: AppRoute) => void }) {
         <div className="w-12" />
       </div>
 
-      <div className="flex gap-1.5 p-1 bg-slate-200/70 dark:bg-slate-800 rounded-xl">
-        {(['upcoming', 'past'] as const).map((k) => (
-          <button
-            key={k}
-            onClick={() => setTab(k)}
-            className={`flex-1 min-h-[38px] rounded-lg text-xs font-semibold ${
-              tab === k ? 'bg-white dark:bg-slate-900 text-emerald-900 dark:text-emerald-300 shadow-sm' : 'text-slate-600 dark:text-slate-400'
-            }`}
-          >
-            {t(k)}
-          </button>
-        ))}
+      <div className="p-4 space-y-4">
+        <div className="flex gap-1.5 p-1 bg-slate-200/70 dark:bg-slate-800 rounded-xl">
+          {(['upcoming', 'past'] as const).map((k) => (
+            <button
+              key={k}
+              onClick={() => setTab(k)}
+              className={`flex-1 min-h-[38px] rounded-lg text-xs font-semibold ${
+                tab === k ? 'bg-white dark:bg-slate-900 text-emerald-900 dark:text-emerald-300 shadow-sm' : 'text-slate-600 dark:text-slate-400'
+              }`}
+            >
+              {t(k)}
+            </button>
+          ))}
+        </div>
+
+        {loading ? (
+          <CardSkeleton rows={3} />
+        ) : filtered.length === 0 ? (
+          <EmptyState icon={Calendar} title={t('noEventsYet')} />
+        ) : (
+          <div className="space-y-3">
+            {filtered.map((ev) => (
+              <div key={ev.id} className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-4 space-y-2.5">
+                <div className="text-xs font-medium text-emerald-700 dark:text-emerald-400">
+                  {ev.date}{ev.time ? ` · ${ev.time}` : ''} · {toLocalDigits(ev.rsvpCount || 0, lang)} {t('going')}
+                </div>
+                <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                  {lang === 'bn' ? ev.titleBn || ev.title : ev.title}
+                </h3>
+                {(ev.description || ev.descriptionBn) && (
+                  <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                    {lang === 'bn' ? ev.descriptionBn || ev.description : ev.description}
+                  </p>
+                )}
+                {(ev.location || ev.locationBn) && (
+                  <div className="text-xs text-slate-500 dark:text-slate-400">
+                    {lang === 'bn' ? ev.locationBn || ev.location : ev.location}
+                  </div>
+                )}
+                {tab === 'upcoming' && (
+                  <div className="flex gap-2 pt-1">
+                    {(['going', 'maybe', 'not_going'] as const).map((resp) => (
+                      <button
+                        key={resp}
+                        onClick={() => void rsvp(ev, resp)}
+                        className="flex-1 min-h-[36px] rounded-xl bg-emerald-50 dark:bg-emerald-950/60 text-emerald-900 dark:text-emerald-200 text-xs font-semibold hover:bg-emerald-100 dark:hover:bg-emerald-900/60"
+                      >
+                        {resp === 'not_going' ? t('notGoing') : t(resp)}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
       </div>
 
-      {loading ? (
-        <CardSkeleton rows={3} />
-      ) : filtered.length === 0 ? (
-        <EmptyState icon={Calendar} title={t('noEventsYet')} />
-      ) : (
-        <div className="space-y-3">
-          {filtered.map((ev) => (
-            <div key={ev.id} className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-4 space-y-2.5">
-              <div className="text-xs font-medium text-emerald-700 dark:text-emerald-400">
-                {ev.date}{ev.time ? ` · ${ev.time}` : ''} · {toLocalDigits(ev.rsvpCount || 0, lang)} {t('going')}
-              </div>
-              <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                {lang === 'bn' ? ev.titleBn || ev.title : ev.title}
-              </h3>
-              {(ev.description || ev.descriptionBn) && (
-                <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-                  {lang === 'bn' ? ev.descriptionBn || ev.description : ev.description}
-                </p>
-              )}
-              {(ev.location || ev.locationBn) && (
-                <div className="text-xs text-slate-500 dark:text-slate-400">
-                  {lang === 'bn' ? ev.locationBn || ev.location : ev.location}
-                </div>
-              )}
-              {tab === 'upcoming' && (
-                <div className="flex gap-2 pt-1">
-                  {(['going', 'maybe', 'not_going'] as const).map((resp) => (
-                    <button
-                      key={resp}
-                      onClick={() => void rsvp(ev, resp)}
-                      className="flex-1 min-h-[36px] rounded-xl bg-emerald-50 dark:bg-emerald-950/60 text-emerald-900 dark:text-emerald-200 text-xs font-semibold hover:bg-emerald-100 dark:hover:bg-emerald-900/60"
-                    >
-                      {resp === 'not_going' ? t('notGoing') : t(resp)}
-                    </button>
-                  ))}
-                </div>
-              )}
+      {isAdmin && (
+        <button
+          type="button"
+          onClick={() => {
+            resetEventForm();
+            setShowAddModal(true);
+          }}
+          aria-label={lang === 'bn' ? 'ইভেন্ট যুক্ত করুন' : 'Add Event'}
+          title={lang === 'bn' ? 'ইভেন্ট যুক্ত করুন' : 'Add Event'}
+          className={`fixed right-[max(1rem,calc(50%-240px+1rem))] ${fabBottomClass} z-30 w-13 h-13 rounded-2xl bg-emerald-800 hover:bg-emerald-900 active:scale-95 text-white border border-amber-300/50 shadow-lg shadow-emerald-950/35 flex items-center justify-center transition-all`}
+        >
+          <Plus className="w-6 h-6" strokeWidth={2.5} />
+        </button>
+      )}
+
+      {showAddModal && (
+        <div
+          className="fixed inset-0 z-[75] flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-sm"
+          onClick={() => !saving && setShowAddModal(false)}
+        >
+          <form
+            onSubmit={handleAddEvent}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-[460px] rounded-t-3xl sm:rounded-3xl bg-white dark:bg-slate-900 p-5 space-y-3 animate-sheet-up max-h-[90dvh] overflow-y-auto pb-safe"
+          >
+            <div className="flex items-center justify-between">
+              <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
+                {lang === 'bn' ? 'নতুন ইভেন্ট যুক্ত করুন' : 'Add Event'}
+              </h2>
+              <button
+                type="button"
+                onClick={() => setShowAddModal(false)}
+                className="w-9 h-9 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center"
+                aria-label={t('close')}
+              >
+                <X className="w-4 h-4" />
+              </button>
             </div>
-          ))}
+            <input
+              required
+              value={titleEn}
+              onChange={(e) => setTitleEn(e.target.value)}
+              placeholder={lang === 'bn' ? 'ইভেন্টের নাম (ইংরেজি) *' : 'Event Title (EN) *'}
+              className="w-full min-h-[44px] px-4 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm text-slate-900 dark:text-slate-100"
+            />
+            <input
+              value={titleBn}
+              onChange={(e) => setTitleBn(e.target.value)}
+              placeholder={lang === 'bn' ? 'ইভেন্টের নাম (বাংলা, ঐচ্ছিক)' : 'Event Title (BN, optional)'}
+              className="w-full min-h-[44px] px-4 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm text-slate-900 dark:text-slate-100"
+            />
+            <div className="grid grid-cols-2 gap-2.5">
+              <input
+                required
+                type="date"
+                value={date}
+                onChange={(e) => setDate(e.target.value)}
+                className="w-full min-h-[44px] px-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm text-slate-900 dark:text-slate-100"
+              />
+              <input
+                value={time}
+                onChange={(e) => setTime(e.target.value)}
+                placeholder={lang === 'bn' ? 'সময় (ঐচ্ছিক)' : 'Time (optional)'}
+                className="w-full min-h-[44px] px-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm text-slate-900 dark:text-slate-100"
+              />
+            </div>
+            <input
+              value={location}
+              onChange={(e) => setLocation(e.target.value)}
+              placeholder={lang === 'bn' ? 'স্থান (ঐচ্ছিক)' : 'Location (optional)'}
+              className="w-full min-h-[44px] px-4 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm text-slate-900 dark:text-slate-100"
+            />
+            <select
+              value={status}
+              onChange={(e) => setStatus(e.target.value as 'upcoming' | 'past')}
+              className="w-full min-h-[44px] px-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm text-slate-900 dark:text-slate-100"
+            >
+              <option value="upcoming">{t('upcoming')}</option>
+              <option value="past">{t('past')}</option>
+            </select>
+            <textarea
+              rows={3}
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+              placeholder={lang === 'bn' ? 'বিবরণ (ঐচ্ছিক)' : 'Description (optional)'}
+              className="w-full p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm text-slate-900 dark:text-slate-100"
+            />
+            <button
+              type="submit"
+              disabled={saving}
+              className="w-full min-h-[46px] rounded-2xl bg-emerald-800 hover:bg-emerald-900 disabled:opacity-50 text-white text-sm font-semibold transition-colors"
+            >
+              {saving ? t('loading') : lang === 'bn' ? 'ইভেন্ট সংরক্ষণ করুন' : 'Add Event'}
+            </button>
+          </form>
         </div>
       )}
     </div>

@@ -551,7 +551,7 @@ export function FloatingChatBubble({ currentRoute, navigate }: FloatingChatBubbl
             )}
 
             {/* Messages */}
-            <div className="flex-1 overflow-y-auto px-3 py-3 space-y-2.5 bg-slate-50/70 dark:bg-slate-950/40">
+            <div className="flex-1 overflow-y-auto px-3 py-3 space-y-2.5 chat-wallpaper">
               {messages.length === 0 ? (
                 <div className="h-full flex flex-col items-center justify-center text-center px-6 space-y-2 text-slate-500 dark:text-slate-400">
                   <MessageCircle className="w-8 h-8 text-emerald-700/50 dark:text-emerald-400/50" />

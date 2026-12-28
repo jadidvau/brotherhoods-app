@@ -462,13 +462,13 @@ export function ChatPage({
   if (!activeGroup) {
     return (
       <div
-        className={`p-4 space-y-4 animate-fade-up ${
+        className={`animate-fade-up ${
           hasActiveTicker
             ? 'pb-[calc(6.75rem+max(env(safe-area-inset-bottom),0.5rem))]'
             : 'pb-[calc(4.5rem+max(env(safe-area-inset-bottom),0.5rem))]'
         }`}
       >
-        <div className="flex items-center justify-between">
+        <div className="sticky-safe-header bg-slate-50/95 dark:bg-slate-950/95 backdrop-blur-md border-b border-slate-200/70 dark:border-slate-800/70 px-4 pb-3 flex items-center justify-between">
           <h1 className="text-lg font-bold text-slate-900 dark:text-slate-100">{t('groupChat')}</h1>
           {isAdmin && (
             <button
@@ -480,6 +480,7 @@ export function ChatPage({
             </button>
           )}
         </div>
+        <div className="p-4 space-y-4">
 
         {groups.length === 0 ? (
           <EmptyState icon={MessageCircle} title={t('noGroupsYet')} />
@@ -520,6 +521,7 @@ export function ChatPage({
             </form>
           </div>
         )}
+        </div>
       </div>
     );
   }
@@ -581,7 +583,7 @@ export function ChatPage({
       )}
 
       {/* Messages Feed */}
-      <div className="flex-1 overflow-y-auto px-3 py-3 space-y-2">
+      <div className="flex-1 overflow-y-auto px-3 py-3 space-y-2 chat-wallpaper">
         {displayedMessages.length === 0 ? (
           <div className="py-12">
             <EmptyState icon={MessageCircle} title={t('noMessagesYet')} />

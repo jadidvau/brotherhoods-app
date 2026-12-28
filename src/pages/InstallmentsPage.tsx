@@ -350,8 +350,8 @@ export function InstallmentsPage({ navigate }: { navigate: (r: AppRoute) => void
   };
 
   return (
-    <div className="p-4 pb-8 space-y-5 animate-fade-up">
-      <div className="flex items-center justify-between gap-2">
+    <div className="pb-8 animate-fade-up">
+      <div className="sticky-safe-header bg-slate-50/95 dark:bg-slate-950/95 backdrop-blur-md border-b border-slate-200/70 dark:border-slate-800/70 px-4 pb-3 flex items-center justify-between gap-2">
         <h1 className="text-lg font-bold text-slate-900 dark:text-slate-100">
           {t('installmentTracker')}
         </h1>
@@ -367,6 +367,7 @@ export function InstallmentsPage({ navigate }: { navigate: (r: AppRoute) => void
           ))}
         </select>
       </div>
+      <div className="p-4 space-y-5">
 
       {/* Info banner when no months have been published yet */}
       {!loading && summary.publishedCount === 0 && (
@@ -795,6 +796,7 @@ export function InstallmentsPage({ navigate }: { navigate: (r: AppRoute) => void
           </div>
         </div>
       )}
+      </div>
     </div>
   );
 }

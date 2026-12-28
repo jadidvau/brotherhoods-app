@@ -238,11 +238,11 @@ function AppShell() {
       case 'chat':
         return <ChatPage navigate={navigate} hasActiveTicker={hasActiveTicker} />;
       case 'notices':
-        return <NoticesPage navigate={navigate} />;
+        return <NoticesPage navigate={navigate} hasActiveTicker={hasActiveTicker} />;
       case 'profile':
         return <ProfilePage navigate={navigate} onUpdateFound={(rel) => setAvailableRelease(rel)} />;
       case 'events':
-        return <EventsPage navigate={navigate} />;
+        return <EventsPage navigate={navigate} hasActiveTicker={hasActiveTicker} />;
       case 'blood':
         return <BloodPage navigate={navigate} />;
       case 'members':
@@ -256,7 +256,7 @@ function AppShell() {
       case 'ledger':
         return <LedgerPage navigate={navigate} />;
       case 'polls':
-        return <PollsPage navigate={navigate} />;
+        return <PollsPage navigate={navigate} hasActiveTicker={hasActiveTicker} />;
       case 'notifications':
         return <NotificationsPage navigate={navigate} />;
       case 'meetings':
@@ -282,6 +282,10 @@ function AppShell() {
   return (
     <div className="min-h-dvh bg-slate-200/70 dark:bg-black flex justify-center">
       <div className="w-full max-w-[480px] min-h-dvh bg-slate-50 dark:bg-slate-950 shadow-xl flex flex-col relative overflow-x-clip">
+        <div
+          aria-hidden="true"
+          className="sticky top-0 z-50 w-full h-[env(safe-area-inset-top)] bg-[#064E3B] shrink-0"
+        />
         <OfflineBanner />
         <main className={`flex-1 transition-[padding] duration-300 ${mainPaddingClass}`}>
           <div key={route} className={route === 'chat' ? 'h-full' : 'animate-fade-up'}>

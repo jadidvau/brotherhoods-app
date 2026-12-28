@@ -23,7 +23,13 @@ import type { AppRoute, PollItem } from '../types';
 import { formatDate, toLocalDigits } from '../utils/format';
 import { formatFriendlyError } from '../utils/firestoreErrors';
 
-export function PollsPage({ navigate }: { navigate: (r: AppRoute) => void }) {
+export function PollsPage({
+  navigate,
+  hasActiveTicker = false,
+}: {
+  navigate: (r: AppRoute) => void;
+  hasActiveTicker?: boolean;
+}) {
   const { firebaseUser, profile, isAdmin, isActiveMember } = useAuth();
   const { lang, t } = useLanguage();
   const { showToast } = useToast();
@@ -216,9 +222,13 @@ export function PollsPage({ navigate }: { navigate: (r: AppRoute) => void }) {
     }
   };
 
+  const fabBottomClass = hasActiveTicker
+    ? 'bottom-[calc(7.5rem+max(env(safe-area-inset-bottom),0.5rem))]'
+    : 'bottom-[calc(5.25rem+max(env(safe-area-inset-bottom),0.5rem))]';
+
   return (
-    <div className="p-4 pb-8 space-y-5 animate-fade-up">
-      <div className="flex items-center justify-between gap-2">
+    <div className="pb-8 animate-fade-up">
+      <div className="sticky-safe-header bg-slate-50/95 dark:bg-slate-950/95 backdrop-blur-md border-b border-slate-200/70 dark:border-slate-800/70 px-4 pb-3 flex items-center justify-between gap-2">
         <button
           onClick={() => navigate('home')}
           className="min-h-[40px] px-2 -ml-2 rounded-xl flex items-center gap-1 text-sm font-medium text-slate-600 dark:text-slate-300"
@@ -227,18 +237,9 @@ export function PollsPage({ navigate }: { navigate: (r: AppRoute) => void }) {
           {t('back')}
         </button>
         <h1 className="text-base font-bold text-slate-900 dark:text-slate-100">{t('pollsTitle')}</h1>
-        {isAdmin ? (
-          <button
-            onClick={() => setShowCreate(true)}
-            className="min-h-[38px] px-3 rounded-xl bg-emerald-800 text-white text-xs font-semibold flex items-center gap-1"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            {t('createPoll')}
-          </button>
-        ) : (
-          <div className="w-10" />
-        )}
+        <div className="w-12" />
       </div>
+      <div className="p-4 space-y-5">
 
       {loading ? (
         <CardSkeleton rows={3} />
@@ -386,6 +387,19 @@ export function PollsPage({ navigate }: { navigate: (r: AppRoute) => void }) {
           if (confirmCloseId) void closePoll(confirmCloseId);
         }}
       />
+      </div>
+
+      {isAdmin && (
+        <button
+          type="button"
+          onClick={() => setShowCreate(true)}
+          aria-label={t('createPoll')}
+          title={t('createPoll')}
+          className={`fixed right-[max(1rem,calc(50%-240px+1rem))] ${fabBottomClass} z-30 w-13 h-13 rounded-2xl bg-emerald-800 hover:bg-emerald-900 active:scale-95 text-white border border-amber-300/50 shadow-lg shadow-emerald-950/35 flex items-center justify-center transition-all`}
+        >
+          <Plus className="w-6 h-6" strokeWidth={2.5} />
+        </button>
+      )}
     </div>
   );
 }
