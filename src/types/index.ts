@@ -1,0 +1,411 @@
+export type Language = 'en' | 'bn';
+export type ThemeMode = 'light' | 'dark';
+
+export type BloodGroup = 'A+' | 'A-' | 'B+' | 'B-' | 'O+' | 'O-' | 'AB+' | 'AB-';
+export type MemberStatus = 'pending' | 'active' | 'inactive' | 'rejected';
+export type UserRole = 'applicant' | 'member' | 'committee' | 'admin' | 'super_admin';
+export type PaymentMethodId = 'bkash' | 'nagad' | 'rocket' | 'bank' | 'cash';
+
+export interface UserLocation {
+  lat: number;
+  lng: number;
+  areaName: string;
+  updatedAt?: string;
+}
+
+export interface UserProfile {
+  uid: string;
+  fullName: string;
+  fatherName?: string;
+  mobile: string;
+  email?: string;
+  bloodGroup: BloodGroup;
+  presentAddress?: string;
+  permanentAddress?: string;
+  photoUrl?: string | null;
+  status: MemberStatus;
+  role: UserRole;
+  designation?: string | null;
+  designationBn?: string | null;
+  memberId?: string | null;
+  joiningDate?: string | null;
+  location?: UserLocation | null;
+  bloodDonation?: {
+    available: boolean;
+    lastDonatedDate?: string | null;
+    sharePhonePublic?: boolean;
+  };
+  preferences?: {
+    lang: Language;
+    theme: ThemeMode;
+  };
+  fcmToken?: string | null;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface PublicMember {
+  uid: string;
+  fullName: string;
+  photoUrl?: string | null;
+  bloodGroup: BloodGroup;
+  status: MemberStatus;
+  role: UserRole;
+  designation?: string | null;
+  designationBn?: string | null;
+  memberId?: string | null;
+  bloodAvailable?: boolean;
+  lastDonatedDate?: string | null;
+  areaName?: string | null;
+  phone?: string | null;
+  joiningDate?: string | null;
+  updatedAt?: unknown;
+}
+
+export interface OrganizationSettings {
+  name: string;
+  nameBn?: string;
+  motto?: string;
+  mottoBn?: string;
+  estYear?: string;
+  monthlyFee: number;
+  currency?: string;
+  logoUrl?: string;
+  address?: string;
+  addressBn?: string;
+  phone?: string;
+  email?: string;
+  facebookUrl?: string;
+  missionEn?: string;
+  missionBn?: string;
+  visionEn?: string;
+  visionBn?: string;
+  privacyEn?: string;
+  privacyBn?: string;
+  ledgerVisibleToMembers?: boolean;
+  updatedAt?: unknown;
+  updatedBy?: string;
+}
+
+export interface MobilePaymentMethodConfig {
+  enabled: boolean;
+  accountNumber: string;
+  accountType: 'Personal' | 'Agent' | 'Merchant';
+  chargePercent: number;
+  instructionsEn: string;
+  instructionsBn: string;
+}
+
+export interface BankPaymentMethodConfig {
+  enabled: boolean;
+  bankName: string;
+  branch: string;
+  accountName: string;
+  accountNumber: string;
+  routingNumber: string;
+  chargeFlat: number;
+  instructionsEn: string;
+  instructionsBn: string;
+}
+
+export interface CashPaymentMethodConfig {
+  enabled: boolean;
+  instructionsEn: string;
+  instructionsBn: string;
+}
+
+export interface PaymentMethodsSettings {
+  bkash: MobilePaymentMethodConfig;
+  nagad: MobilePaymentMethodConfig;
+  rocket: MobilePaymentMethodConfig;
+  bank: BankPaymentMethodConfig;
+  cash: CashPaymentMethodConfig;
+  updatedAt?: unknown;
+  updatedBy?: string;
+}
+
+export interface InstallmentRecord {
+  id?: string;
+  uid: string;
+  memberId?: string | null;
+  memberName?: string;
+  year: number;
+  month: number;
+  amount: number;
+  status: 'paid' | 'pending';
+  paymentId?: string;
+  receiptNumber?: string;
+  updatedAt?: unknown;
+}
+
+export interface PaymentSubmission {
+  id?: string;
+  uid: string;
+  memberId?: string | null;
+  memberName?: string;
+  year: number;
+  months: number[];
+  ratePerMonth?: number;
+  subtotal: number;
+  charge: number;
+  totalPayable: number;
+  method: PaymentMethodId;
+  senderNumber?: string;
+  trxId?: string;
+  screenshotUrl?: string | null;
+  note?: string;
+  status: 'pending' | 'approved' | 'rejected';
+  rejectionReason?: string | null;
+  receiptNumber?: string | null;
+  reviewedBy?: string | null;
+  reviewedAt?: unknown;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface ReceiptRecord {
+  id?: string;
+  receiptNumber: string;
+  paymentId?: string;
+  uid: string;
+  memberId?: string | null;
+  memberName?: string;
+  year: number;
+  months: number[];
+  amount: number;
+  charge: number;
+  totalPaid: number;
+  method: PaymentMethodId;
+  trxId?: string;
+  issuedAt?: unknown;
+  issuedBy?: string;
+}
+
+export interface LedgerEntry {
+  id?: string;
+  type: 'income' | 'expense';
+  title: string;
+  titleBn?: string;
+  category: string;
+  amount: number;
+  date: string;
+  responsiblePerson?: string;
+  notes?: string;
+  voucherUrl?: string | null;
+  linkedReceiptNumber?: string | null;
+  createdBy?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface NoticeItem {
+  id?: string;
+  title: string;
+  titleBn?: string;
+  body: string;
+  bodyBn?: string;
+  category: 'urgent' | 'meeting' | 'event' | 'general';
+  attachmentUrl?: string | null;
+  createdBy?: string;
+  createdByName?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface EventItem {
+  id?: string;
+  title: string;
+  titleBn?: string;
+  description?: string;
+  descriptionBn?: string;
+  date: string;
+  time?: string;
+  location?: string;
+  locationBn?: string;
+  status: 'upcoming' | 'past';
+  rsvpCount?: number;
+  linkedPollId?: string | null;
+  createdBy?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface MeetingItem {
+  id?: string;
+  title: string;
+  titleBn?: string;
+  date: string;
+  location?: string;
+  agenda?: string;
+  resolutions?: string;
+  attendeeCount?: number;
+  createdBy?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface BloodRequestItem {
+  id?: string;
+  patientName: string;
+  bloodGroup: BloodGroup;
+  unitsNeeded?: number;
+  hospital?: string;
+  area?: string;
+  contactPhone: string;
+  urgency: 'critical' | 'urgent' | 'normal';
+  notes?: string;
+  status: 'open' | 'fulfilled' | 'closed';
+  createdBy?: string;
+  createdByName?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface GalleryItem {
+  id?: string;
+  title: string;
+  titleBn?: string;
+  category: string;
+  imageUrl: string;
+  uploadedBy?: string;
+  uploadedByName?: string;
+  createdAt?: unknown;
+}
+
+export interface DirectoryContact {
+  id?: string;
+  name: string;
+  nameBn?: string;
+  role?: string;
+  phone: string;
+  category: string;
+  updatedBy?: string;
+  createdAt?: unknown;
+}
+
+export interface PollOption {
+  id: string;
+  textEn: string;
+  textBn?: string;
+  votes: number;
+}
+
+export interface PollItem {
+  id?: string;
+  questionEn: string;
+  questionBn?: string;
+  descriptionEn?: string;
+  descriptionBn?: string;
+  options: PollOption[];
+  allowMultiple?: boolean;
+  anonymous?: boolean;
+  status: 'active' | 'closed';
+  deadlineAt?: string | null;
+  totalVotes?: number;
+  createdBy?: string;
+  createdByName?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface ChatGroup {
+  id: string;
+  name: string;
+  nameBn?: string;
+  description?: string;
+  isOfficial: boolean;
+  adminsOnly?: boolean;
+  pinnedMessageId?: string | null;
+  pinnedText?: string | null;
+  memberCount?: number;
+  lastMessageText?: string;
+  lastMessageAt?: unknown;
+  createdBy?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface ChatGroupMember {
+  uid: string;
+  memberName: string;
+  memberId?: string | null;
+  designation?: string | null;
+  photoUrl?: string | null;
+  role: 'member' | 'admin';
+  muted?: boolean;
+  joinedAt?: unknown;
+  lastReadAt?: unknown;
+}
+
+export interface ChatMessage {
+  id?: string;
+  groupId: string;
+  senderId: string;
+  senderName?: string;
+  senderDesignation?: string | null;
+  senderPhotoUrl?: string | null;
+  type: 'text' | 'image' | 'voice' | 'system';
+  text?: string;
+  mediaUrl?: string | null;
+  mediaDurationSec?: number | null;
+  replyTo?: {
+    id: string;
+    senderName: string;
+    text: string;
+    type: string;
+  } | null;
+  reactions?: Record<string, string[]>;
+  edited?: boolean;
+  deleted?: boolean;
+  seenByCount?: number;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface NotificationItem {
+  id?: string;
+  targetUid: string;
+  titleEn: string;
+  titleBn?: string;
+  bodyEn?: string;
+  bodyBn?: string;
+  category?: string;
+  linkTab?: string;
+  read: boolean;
+  createdAt?: unknown;
+}
+
+export interface RemoteRelease {
+  versionName: string;
+  versionCode: number;
+  releaseChannel?: string;
+  apkDownloadUrl?: string;
+  releaseNotesEn?: string;
+  releaseNotesBn?: string;
+  forceUpdate: boolean;
+  releasedAt?: unknown;
+  updatedBy?: string;
+}
+
+export type AppRoute =
+  | 'splash'
+  | 'home'
+  | 'installments'
+  | 'chat'
+  | 'notices'
+  | 'profile'
+  | 'login'
+  | 'register'
+  | 'events'
+  | 'blood'
+  | 'members'
+  | 'gallery'
+  | 'about'
+  | 'ledger'
+  | 'polls'
+  | 'notifications'
+  | 'meetings'
+  | 'receipts'
+  | 'directory'
+  | 'admin'
+  | 'bootstrap';

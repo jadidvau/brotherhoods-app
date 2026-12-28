@@ -1,0 +1,262 @@
+{
+  "entities": {
+    "BootstrapConfig": {
+      "title": "BootstrapConfig",
+      "description": "One-time Super Admin bootstrap state for Brotherhood'S.",
+      "type": "object",
+      "properties": {
+        "initialized": { "type": "boolean" },
+        "superAdminUid": { "type": "string", "maxLength": 128 },
+        "superAdminEmail": { "type": "string", "maxLength": 200 }
+      },
+      "required": ["initialized", "superAdminUid"]
+    },
+    "LatestRelease": {
+      "title": "LatestRelease",
+      "description": "Remote app release metadata for in-app auto-updater.",
+      "type": "object",
+      "properties": {
+        "versionName": { "type": "string", "maxLength": 40 },
+        "versionCode": { "type": "number" },
+        "releaseChannel": { "type": "string", "maxLength": 32 },
+        "apkDownloadUrl": { "type": "string", "maxLength": 500 },
+        "releaseNotesEn": { "type": "string", "maxLength": 2000 },
+        "releaseNotesBn": { "type": "string", "maxLength": 2000 },
+        "forceUpdate": { "type": "boolean" }
+      },
+      "required": ["versionName", "versionCode", "forceUpdate"]
+    },
+    "OrganizationSettings": {
+      "title": "OrganizationSettings",
+      "description": "Dynamic organization profile controlled from Admin Panel.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "maxLength": 120 },
+        "nameBn": { "type": "string", "maxLength": 120 },
+        "estYear": { "type": "string", "maxLength": 16 },
+        "monthlyFee": { "type": "number" },
+        "currency": { "type": "string", "maxLength": 10 },
+        "logoUrl": { "type": "string", "maxLength": 500 },
+        "ledgerVisibleToMembers": { "type": "boolean" }
+      },
+      "required": ["name", "monthlyFee"]
+    },
+    "PaymentMethodsSettings": {
+      "title": "PaymentMethodsSettings",
+      "description": "Admin-controlled mobile banking, bank transfer, and cash accounts.",
+      "type": "object",
+      "properties": {
+        "bkash": { "type": "object" },
+        "nagad": { "type": "object" },
+        "rocket": { "type": "object" },
+        "bank": { "type": "object" },
+        "cash": { "type": "object" }
+      }
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private member account profile containing PII.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "fullName": { "type": "string", "maxLength": 120 },
+        "fatherName": { "type": "string", "maxLength": 120 },
+        "mobile": { "type": "string", "maxLength": 32 },
+        "email": { "type": "string", "maxLength": 200 },
+        "bloodGroup": { "type": "string", "enum": ["A+", "A-", "B+", "B-", "O+", "O-", "AB+", "AB-"] },
+        "status": { "type": "string", "enum": ["pending", "active", "inactive", "rejected"] },
+        "role": { "type": "string", "enum": ["applicant", "member", "committee", "admin", "super_admin"] }
+      },
+      "required": ["uid", "fullName", "mobile", "bloodGroup", "status", "role"]
+    },
+    "PublicMember": {
+      "title": "PublicMember",
+      "description": "Non-PII directory, committee, and blood donor summary card.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "fullName": { "type": "string", "maxLength": 120 },
+        "bloodGroup": { "type": "string", "maxLength": 8 },
+        "status": { "type": "string", "enum": ["pending", "active", "inactive", "rejected"] },
+        "role": { "type": "string", "maxLength": 32 },
+        "bloodAvailable": { "type": "boolean" }
+      },
+      "required": ["uid", "fullName", "bloodGroup", "status", "role"]
+    },
+    "Payment": {
+      "title": "Payment",
+      "description": "Member installment payment submission awaiting TrxID verification.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "year": { "type": "number" },
+        "months": { "type": "array" },
+        "subtotal": { "type": "number" },
+        "charge": { "type": "number" },
+        "totalPayable": { "type": "number" },
+        "method": { "type": "string", "enum": ["bkash", "nagad", "rocket", "bank", "cash"] },
+        "trxId": { "type": "string", "maxLength": 120 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] }
+      },
+      "required": ["uid", "year", "months", "totalPayable", "method", "status"]
+    },
+    "Installment": {
+      "title": "Installment",
+      "description": "Per-member per-month installment status record.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "year": { "type": "number" },
+        "month": { "type": "number" },
+        "amount": { "type": "number" },
+        "status": { "type": "string", "enum": ["paid", "pending"] }
+      },
+      "required": ["uid", "year", "month", "amount", "status"]
+    },
+    "Receipt": {
+      "title": "Receipt",
+      "description": "Verified sequential payment receipt.",
+      "type": "object",
+      "properties": {
+        "receiptNumber": { "type": "string", "maxLength": 40 },
+        "uid": { "type": "string", "maxLength": 128 },
+        "totalPaid": { "type": "number" }
+      },
+      "required": ["receiptNumber", "uid", "totalPaid"]
+    },
+    "LedgerEntry": {
+      "title": "LedgerEntry",
+      "description": "Organization income or expense ledger entry.",
+      "type": "object",
+      "properties": {
+        "type": { "type": "string", "enum": ["income", "expense"] },
+        "title": { "type": "string", "maxLength": 160 },
+        "category": { "type": "string", "maxLength": 80 },
+        "amount": { "type": "number" },
+        "date": { "type": "string", "maxLength": 20 }
+      },
+      "required": ["type", "title", "category", "amount", "date"]
+    },
+    "Notice": {
+      "title": "Notice",
+      "description": "Official organization notice.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "maxLength": 200 },
+        "body": { "type": "string", "maxLength": 4000 },
+        "category": { "type": "string", "enum": ["urgent", "meeting", "event", "general"] }
+      },
+      "required": ["title", "body", "category"]
+    },
+    "Event": {
+      "title": "Event",
+      "description": "Organization event or activity.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "maxLength": 200 },
+        "date": { "type": "string", "maxLength": 30 },
+        "status": { "type": "string", "enum": ["upcoming", "past"] }
+      },
+      "required": ["title", "date", "status"]
+    },
+    "Poll": {
+      "title": "Poll",
+      "description": "Real-time organization poll/vote.",
+      "type": "object",
+      "properties": {
+        "questionEn": { "type": "string", "maxLength": 300 },
+        "questionBn": { "type": "string", "maxLength": 300 },
+        "status": { "type": "string", "enum": ["active", "closed"] }
+      },
+      "required": ["questionEn", "status"]
+    },
+    "Group": {
+      "title": "Group",
+      "description": "Verified-member group messaging channel.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "maxLength": 120 },
+        "isOfficial": { "type": "boolean" },
+        "adminsOnly": { "type": "boolean" }
+      },
+      "required": ["name", "isOfficial"]
+    },
+    "Message": {
+      "title": "Message",
+      "description": "Real-time group chat message.",
+      "type": "object",
+      "properties": {
+        "groupId": { "type": "string", "maxLength": 128 },
+        "senderId": { "type": "string", "maxLength": 128 },
+        "type": { "type": "string", "enum": ["text", "image", "voice", "system"] },
+        "text": { "type": "string", "maxLength": 4000 }
+      },
+      "required": ["groupId", "senderId", "type"]
+    },
+    "BloodRequest": {
+      "title": "BloodRequest",
+      "description": "Emergency blood donation request.",
+      "type": "object",
+      "properties": {
+        "patientName": { "type": "string", "maxLength": 120 },
+        "bloodGroup": { "type": "string", "maxLength": 8 },
+        "urgency": { "type": "string", "enum": ["critical", "urgent", "normal"] },
+        "status": { "type": "string", "enum": ["open", "fulfilled", "closed"] }
+      },
+      "required": ["patientName", "bloodGroup", "urgency", "status"]
+    },
+    "GalleryItem": {
+      "title": "GalleryItem",
+      "description": "Organization photo gallery item.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "maxLength": 160 },
+        "category": { "type": "string", "maxLength": 64 },
+        "imageUrl": { "type": "string", "maxLength": 600 }
+      },
+      "required": ["title", "category", "imageUrl"]
+    },
+    "Notification": {
+      "title": "Notification",
+      "description": "Targeted or broadcast notification record (FCM-ready).",
+      "type": "object",
+      "properties": {
+        "targetUid": { "type": "string", "maxLength": 128 },
+        "titleEn": { "type": "string", "maxLength": 200 },
+        "bodyEn": { "type": "string", "maxLength": 1000 },
+        "read": { "type": "boolean" }
+      },
+      "required": ["targetUid", "titleEn", "read"]
+    }
+  },
+  "firestore": {
+    "/app_config/bootstrap": { "schema": { "$ref": "#/entities/BootstrapConfig" }, "description": "One-time Super Admin bootstrap state." },
+    "/app_config/latest_release": { "schema": { "$ref": "#/entities/LatestRelease" }, "description": "Latest Android/web release metadata." },
+    "/settings/organization": { "schema": { "$ref": "#/entities/OrganizationSettings" }, "description": "Organization settings." },
+    "/settings/payment_methods": { "schema": { "$ref": "#/entities/PaymentMethodsSettings" }, "description": "Dynamic payment gateway accounts." },
+    "/settings/counters": { "schema": "Counters", "description": "Sequential ID and receipt counters." },
+    "/admins/{uid}": { "schema": "AdminRecord", "description": "Admin role lookup records." },
+    "/users/{uid}": { "schema": { "$ref": "#/entities/UserProfile" }, "description": "Private member profiles." },
+    "/public_members/{uid}": { "schema": { "$ref": "#/entities/PublicMember" }, "description": "Non-PII public member/committee/donor cards." },
+    "/installments/{installmentKey}": { "schema": { "$ref": "#/entities/Installment" }, "description": "Member monthly installment grid records." },
+    "/payments/{paymentId}": { "schema": { "$ref": "#/entities/Payment" }, "description": "Submitted TrxID payments awaiting verification." },
+    "/receipts/{receiptId}": { "schema": { "$ref": "#/entities/Receipt" }, "description": "Issued sequential PDF receipts." },
+    "/ledger_entries/{entryId}": { "schema": { "$ref": "#/entities/LedgerEntry" }, "description": "Income and expense ledger entries." },
+    "/notices/{noticeId}": { "schema": { "$ref": "#/entities/Notice" }, "description": "Public notice board." },
+    "/events/{eventId}": { "schema": { "$ref": "#/entities/Event" }, "description": "Events and activities." },
+    "/events/{eventId}/rsvps/{uid}": { "schema": "EventRsvp", "description": "Event RSVP records." },
+    "/meetings/{meetingId}": { "schema": "Meeting", "description": "Meetings and resolutions." },
+    "/meetings/{meetingId}/attendance/{uid}": { "schema": "MeetingAttendance", "description": "Meeting attendance." },
+    "/blood_requests/{requestId}": { "schema": { "$ref": "#/entities/BloodRequest" }, "description": "Emergency blood requests." },
+    "/gallery/{itemId}": { "schema": { "$ref": "#/entities/GalleryItem" }, "description": "Organization gallery." },
+    "/directory/{contactId}": { "schema": "DirectoryContact", "description": "Phone directory contacts." },
+    "/polls/{pollId}": { "schema": { "$ref": "#/entities/Poll" }, "description": "Real-time polls." },
+    "/polls/{pollId}/votes/{uid}": { "schema": "PollVote", "description": "Poll votes." },
+    "/groups/{groupId}": { "schema": { "$ref": "#/entities/Group" }, "description": "Group chat rooms." },
+    "/groups/{groupId}/members/{uid}": { "schema": "GroupMember", "description": "Group membership roster." },
+    "/groups/{groupId}/messages/{messageId}": { "schema": { "$ref": "#/entities/Message" }, "description": "Group chat messages." },
+    "/groups/{groupId}/typing/{uid}": { "type": "object", "schema": "TypingState", "description": "Live typing indicator." },
+    "/presence/{uid}": { "schema": "PresenceState", "description": "Member online/last-seen presence." },
+    "/notifications/{notifId}": { "schema": { "$ref": "#/entities/Notification" }, "description": "In-app and FCM notifications." }
+  }
+}

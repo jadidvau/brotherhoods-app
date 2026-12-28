@@ -1,0 +1,221 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { useEffect, useState } from 'react';
+import { Bell, Home, MessageCircle, User, Wallet } from 'lucide-react';
+import { isFirebaseConfigured } from './config/firebase';
+import { AuthProvider, useAuth } from './context/AuthContext';
+import { LanguageProvider, useLanguage } from './context/LanguageContext';
+import { ThemeProvider } from './context/ThemeContext';
+import { ToastProvider } from './context/ToastContext';
+import { ErrorBoundary } from './components/ErrorBoundary';
+import { OfflineBanner } from './components/PWAInstallButton';
+import { UpdateModal } from './components/UpdateModal';
+import { checkForRemoteUpdate } from './services/updaterService';
+import type { AppRoute, RemoteRelease } from './types';
+
+import { FirebaseSetupScreen } from './pages/FirebaseSetupScreen';
+import { SplashPage } from './pages/SplashPage';
+import { BootstrapAdminPage, LoginPage, RegisterPage } from './pages/AuthPages';
+import { HomePage } from './pages/HomePage';
+import { InstallmentsPage } from './pages/InstallmentsPage';
+import { LedgerPage } from './pages/LedgerPage';
+import { PollsPage } from './pages/PollsPage';
+import { ChatPage } from './pages/ChatPage';
+import { ProfilePage } from './pages/ProfilePage';
+import { AdminPage } from './pages/AdminPage';
+import {
+  AboutPage,
+  BloodPage,
+  DirectoryPage,
+  EventsPage,
+  GalleryPage,
+  MeetingsPage,
+  MembersPage,
+  NoticesPage,
+  NotificationsPage,
+  ReceiptsPage,
+} from './pages/CommunityPages';
+
+const SPLASH_SEEN_KEY = 'bh_splash_seen';
+
+function AppShell() {
+  const { authReady } = useAuth();
+  const { t } = useLanguage();
+
+  const [route, setRoute] = useState<AppRoute>(() => {
+    try {
+      return sessionStorage.getItem(SPLASH_SEEN_KEY) === '1' ? 'home' : 'splash';
+    } catch {
+      return 'splash';
+    }
+  });
+  const [availableRelease, setAvailableRelease] = useState<RemoteRelease | null>(null);
+
+  useEffect(() => {
+    if (!isFirebaseConfigured) return;
+    let cancelled = false;
+    const check = async () => {
+      const res = await checkForRemoteUpdate();
+      if (!cancelled && res.hasUpdate && res.release) {
+        setAvailableRelease(res.release);
+      }
+    };
+    const timer = window.setTimeout(() => void check(), 1800);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, []);
+
+  if (!isFirebaseConfigured) {
+    return <FirebaseSetupScreen />;
+  }
+
+  if (!authReady) {
+    return (
+      <div className="min-h-dvh flex items-center justify-center bg-emerald-950 text-amber-200 text-sm font-medium">
+        {t('loading')}
+      </div>
+    );
+  }
+
+  const navigate = (r: AppRoute) => {
+    setRoute(r);
+    window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+  };
+
+  const enterFromSplash = () => {
+    try {
+      sessionStorage.setItem(SPLASH_SEEN_KEY, '1');
+    } catch {
+      // ignore
+    }
+    navigate('home');
+  };
+
+  const hideBottomNav = route === 'splash' || route === 'login' || route === 'register';
+
+  const navItems: { id: AppRoute; label: string; icon: typeof Home }[] = [
+    { id: 'home', label: t('navHome'), icon: Home },
+    { id: 'installments', label: t('navInstallments'), icon: Wallet },
+    { id: 'chat', label: t('navChat'), icon: MessageCircle },
+    { id: 'notices', label: t('navNotices'), icon: Bell },
+    { id: 'profile', label: t('navProfile'), icon: User },
+  ];
+
+  const renderPage = () => {
+    switch (route) {
+      case 'splash':
+        return <SplashPage onEnter={enterFromSplash} />;
+      case 'login':
+        return <LoginPage navigate={navigate} />;
+      case 'register':
+        return <RegisterPage navigate={navigate} />;
+      case 'bootstrap':
+        return <BootstrapAdminPage navigate={navigate} />;
+      case 'home':
+        return <HomePage navigate={navigate} />;
+      case 'installments':
+        return <InstallmentsPage navigate={navigate} />;
+      case 'chat':
+        return <ChatPage navigate={navigate} />;
+      case 'notices':
+        return <NoticesPage navigate={navigate} />;
+      case 'profile':
+        return <ProfilePage navigate={navigate} onUpdateFound={(rel) => setAvailableRelease(rel)} />;
+      case 'events':
+        return <EventsPage navigate={navigate} />;
+      case 'blood':
+        return <BloodPage navigate={navigate} />;
+      case 'members':
+        return <MembersPage navigate={navigate} />;
+      case 'gallery':
+        return <GalleryPage navigate={navigate} />;
+      case 'about':
+        return <AboutPage navigate={navigate} />;
+      case 'ledger':
+        return <LedgerPage navigate={navigate} />;
+      case 'polls':
+        return <PollsPage navigate={navigate} />;
+      case 'notifications':
+        return <NotificationsPage navigate={navigate} />;
+      case 'meetings':
+        return <MeetingsPage navigate={navigate} />;
+      case 'receipts':
+        return <ReceiptsPage navigate={navigate} />;
+      case 'directory':
+        return <DirectoryPage navigate={navigate} />;
+      case 'admin':
+        return <AdminPage navigate={navigate} />;
+      default:
+        return <HomePage navigate={navigate} />;
+    }
+  };
+
+  return (
+    <div className="min-h-dvh bg-slate-200/70 dark:bg-black flex justify-center">
+      <div className="w-full max-w-[480px] min-h-dvh bg-slate-50 dark:bg-slate-950 shadow-xl flex flex-col relative overflow-x-clip">
+        <OfflineBanner />
+        <main className={`flex-1 ${hideBottomNav || route === 'chat' ? '' : 'pb-20'}`}>
+          {renderPage()}
+        </main>
+
+        {!hideBottomNav && (
+          <nav
+            aria-label="Primary"
+            className="fixed bottom-0 left-1/2 -translate-x-1/2 w-full max-w-[480px] z-40 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 pb-safe"
+          >
+            <div className="grid grid-cols-5 h-16 items-center">
+              {navItems.map((item) => {
+                const Icon = item.icon;
+                const active = route === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    onClick={() => navigate(item.id)}
+                    className={`flex flex-col items-center justify-center gap-0.5 min-h-[48px] transition-colors ${
+                      active
+                        ? 'text-emerald-800 dark:text-emerald-400'
+                        : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                    }`}
+                  >
+                    <Icon className="w-5 h-5" strokeWidth={active ? 2.4 : 1.9} />
+                    <span className={`text-[10px] whitespace-nowrap ${active ? 'font-bold' : 'font-medium'}`}>
+                      {item.label}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </nav>
+        )}
+
+        {availableRelease && (
+          <UpdateModal
+            release={availableRelease}
+            onDismiss={() => setAvailableRelease(null)}
+          />
+        )}
+      </div>
+    </div>
+  );
+}
+
+export default function App() {
+  return (
+    <ErrorBoundary>
+      <ThemeProvider>
+        <LanguageProvider>
+          <ToastProvider>
+            <AuthProvider>
+              <AppShell />
+            </AuthProvider>
+          </ToastProvider>
+        </LanguageProvider>
+      </ThemeProvider>
+    </ErrorBoundary>
+  );
+}

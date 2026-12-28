@@ -1,0 +1,136 @@
+name: Build & Release Android APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      version_name:
+        description: 'Version name (e.g. 1.0.1)'
+        required: false
+        type: string
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build-android-release:
+    name: Compile Signed Release APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Set up Java 17 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Extract app version from src/config/appVersion.ts
+        id: app_ver
+        run: |
+          if [ -n "${{ github.event.inputs.version_name }}" ]; then
+            VERSION_NAME="${{ github.event.inputs.version_name }}"
+          else
+            VERSION_NAME=$(grep -oP "APP_VERSION_NAME\s*=\s*['\"]\K[^'\"]+" src/config/appVersion.ts)
+          fi
+          VERSION_CODE=$(grep -oP "APP_VERSION_CODE\s*=\s*\K[0-9]+" src/config/appVersion.ts)
+          echo "version_name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
+          echo "version_code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
+          echo "apk_name=brotherhoods-v${VERSION_NAME}.apk" >> "$GITHUB_OUTPUT"
+          echo "Release target: v${VERSION_NAME} (code ${VERSION_CODE})"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Write production Firebase env variables
+        env:
+          VITE_FIREBASE_API_KEY: ${{ secrets.VITE_FIREBASE_API_KEY }}
+          VITE_FIREBASE_AUTH_DOMAIN: ${{ secrets.VITE_FIREBASE_AUTH_DOMAIN }}
+          VITE_FIREBASE_PROJECT_ID: ${{ secrets.VITE_FIREBASE_PROJECT_ID }}
+          VITE_FIREBASE_STORAGE_BUCKET: ${{ secrets.VITE_FIREBASE_STORAGE_BUCKET }}
+          VITE_FIREBASE_MESSAGING_SENDER_ID: ${{ secrets.VITE_FIREBASE_MESSAGING_SENDER_ID }}
+          VITE_FIREBASE_APP_ID: ${{ secrets.VITE_FIREBASE_APP_ID }}
+          VITE_FIREBASE_FIRESTORE_DATABASE_ID: ${{ secrets.VITE_FIREBASE_FIRESTORE_DATABASE_ID }}
+        run: |
+          cat <<EOF > .env.production
+          VITE_FIREBASE_API_KEY=${VITE_FIREBASE_API_KEY}
+          VITE_FIREBASE_AUTH_DOMAIN=${VITE_FIREBASE_AUTH_DOMAIN}
+          VITE_FIREBASE_PROJECT_ID=${VITE_FIREBASE_PROJECT_ID}
+          VITE_FIREBASE_STORAGE_BUCKET=${VITE_FIREBASE_STORAGE_BUCKET}
+          VITE_FIREBASE_MESSAGING_SENDER_ID=${VITE_FIREBASE_MESSAGING_SENDER_ID}
+          VITE_FIREBASE_APP_ID=${VITE_FIREBASE_APP_ID}
+          VITE_FIREBASE_FIRESTORE_DATABASE_ID=${VITE_FIREBASE_FIRESTORE_DATABASE_ID}
+          EOF
+
+      - name: Build web production bundle
+        run: npm run build
+
+      - name: Install Capacitor CLI & Android packages
+        run: npm install --no-save @capacitor/core @capacitor/cli @capacitor/android @capacitor/filesystem @capacitor/push-notifications
+
+      - name: Add Android platform if missing & sync web bundle
+        run: |
+          if [ ! -d "android" ]; then
+            npx cap add android
+          fi
+          npx cap sync android
+
+      - name: Patch Android versionName & versionCode
+        run: |
+          sed -i "s/versionCode [0-9]\+/versionCode ${{ steps.app_ver.outputs.version_code }}/g" android/app/build.gradle
+          sed -i "s/versionName \"[^\"]*\"/versionName \"${{ steps.app_ver.outputs.version_name }}\"/g" android/app/build.gradle
+
+      - name: Decode Release Keystore & sign APK
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -z "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "::warning::ANDROID_KEYSTORE_BASE64 secret not set — building unsigned release APK."
+            cd android && ./gradlew assembleRelease
+            cp app/build/outputs/apk/release/app-release-unsigned.apk "../${{ steps.app_ver.outputs.apk_name }}"
+          else
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > android/app/release.keystore
+            cat <<EOF >> android/gradle.properties
+          RELEASE_STORE_FILE=release.keystore
+          RELEASE_STORE_PASSWORD=${ANDROID_KEYSTORE_PASSWORD}
+          RELEASE_KEY_ALIAS=${ANDROID_KEY_ALIAS}
+          RELEASE_KEY_PASSWORD=${ANDROID_KEY_PASSWORD}
+          EOF
+            cd android && ./gradlew assembleRelease \
+              -Pandroid.injected.signing.store.file=release.keystore \
+              -Pandroid.injected.signing.store.password="${ANDROID_KEYSTORE_PASSWORD}" \
+              -Pandroid.injected.signing.key.alias="${ANDROID_KEY_ALIAS}" \
+              -Pandroid.injected.signing.key.password="${ANDROID_KEY_PASSWORD}"
+            cp app/build/outputs/apk/release/app-release.apk "../${{ steps.app_ver.outputs.apk_name }}"
+          fi
+
+      - name: Publish APK to GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.app_ver.outputs.version_name }}
+          name: "Brotherhood'S v${{ steps.app_ver.outputs.version_name }}"
+          body: |
+            Automated release build of **Brotherhood'S** Android APK.
+            - Version: `${{ steps.app_ver.outputs.version_name }}` (code `${{ steps.app_ver.outputs.version_code }}`)
+            - Download URL for Firestore `app_config/latest_release.apkDownloadUrl`:
+              `https://github.com/${{ github.repository }}/releases/download/v${{ steps.app_ver.outputs.version_name }}/${{ steps.app_ver.outputs.apk_name }}`
+          files: ${{ steps.app_ver.outputs.apk_name }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Output direct APK URL
+        run: |
+          echo "DIRECT_APK_URL=https://github.com/${{ github.repository }}/releases/download/v${{ steps.app_ver.outputs.version_name }}/${{ steps.app_ver.outputs.apk_name }}"

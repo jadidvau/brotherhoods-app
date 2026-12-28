@@ -1,0 +1,279 @@
+import React, { useState } from 'react';
+import {
+  Calendar,
+  ChevronRight,
+  DownloadCloud,
+  Droplets,
+  Edit3,
+  Globe,
+  Lock,
+  LogOut,
+  Moon,
+  Receipt,
+  Shield,
+  Sun,
+  Wallet,
+  X,
+} from 'lucide-react';
+import { doc, serverTimestamp, updateDoc } from 'firebase/firestore';
+import { db } from '../config/firebase';
+import { APP_VERSION_NAME } from '../config/appVersion';
+import { useAuth } from '../context/AuthContext';
+import { useLanguage } from '../context/LanguageContext';
+import { useTheme } from '../context/ThemeContext';
+import { useToast } from '../context/ToastContext';
+import { DigitalIdCard } from '../components/DigitalIdCard';
+import { EmptyState } from '../components/EmptyState';
+import { PWAInstallButton } from '../components/PWAInstallButton';
+import { checkForRemoteUpdate } from '../services/updaterService';
+import { safeFileName, uploadFileToStorage } from '../services/storageService';
+import type { AppRoute, RemoteRelease } from '../types';
+
+export function ProfilePage({
+  navigate,
+  onUpdateFound,
+}: {
+  navigate: (r: AppRoute) => void;
+  onUpdateFound: (release: RemoteRelease) => void;
+}) {
+  const { firebaseUser, profile, isAdmin, orgSettings, refreshProfile, logout } = useAuth();
+  const { lang, toggleLang, t } = useLanguage();
+  const { theme, toggleTheme } = useTheme();
+  const { showToast } = useToast();
+
+  const [editing, setEditing] = useState(false);
+  const [fullName, setFullName] = useState(profile?.fullName || '');
+  const [presentAddress, setPresentAddress] = useState(profile?.presentAddress || '');
+  const [bloodAvailable, setBloodAvailable] = useState(profile?.bloodDonation?.available ?? false);
+  const [lastDonatedDate, setLastDonatedDate] = useState(profile?.bloodDonation?.lastDonatedDate || '');
+  const [sharePhonePublic, setSharePhonePublic] = useState(profile?.bloodDonation?.sharePhonePublic ?? false);
+  const [photoFile, setPhotoFile] = useState<File | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+
+  if (!firebaseUser || !profile) {
+    return (
+      <div className="p-5 pt-10 space-y-4">
+        <EmptyState
+          icon={Lock}
+          title={t('signInRequiredTitle')}
+          description={t('signInRequiredBody')}
+          actionLabel={t('login')}
+          onAction={() => navigate('login')}
+        />
+        <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800">
+          <button onClick={toggleLang} className="w-full min-h-[52px] px-4 flex items-center justify-between text-sm">
+            <span className="flex items-center gap-3"><Globe className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />{t('languageSetting')}</span>
+            <span className="text-xs font-semibold text-slate-500">{lang === 'en' ? 'English' : 'বাংলা'}</span>
+          </button>
+          <button onClick={toggleTheme} className="w-full min-h-[52px] px-4 flex items-center justify-between text-sm">
+            <span className="flex items-center gap-3">
+              {theme === 'dark' ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4 text-slate-600" />}
+              {t('themeSetting')}
+            </span>
+            <span className="text-xs font-semibold text-slate-500">{theme === 'dark' ? t('darkMode') : t('lightMode')}</span>
+          </button>
+        </div>
+        <PWAInstallButton />
+      </div>
+    );
+  }
+
+  const handleSaveProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!db) return;
+    setSaving(true);
+    try {
+      let photoUrl = profile.photoUrl || null;
+      if (photoFile) {
+        try {
+          photoUrl = await uploadFileToStorage(`avatars/${profile.uid}/${safeFileName(photoFile.name)}`, photoFile);
+        } catch {
+          // non-fatal
+        }
+      }
+      await updateDoc(doc(db, 'users', profile.uid), {
+        fullName: fullName.trim() || profile.fullName,
+        presentAddress: presentAddress.trim(),
+        photoUrl,
+        bloodDonation: {
+          available: bloodAvailable,
+          lastDonatedDate: lastDonatedDate || null,
+          sharePhonePublic,
+        },
+        preferences: { lang, theme },
+        updatedAt: serverTimestamp(),
+      });
+      await updateDoc(doc(db, 'public_members', profile.uid), {
+        fullName: fullName.trim() || profile.fullName,
+        photoUrl,
+        bloodAvailable,
+        lastDonatedDate: lastDonatedDate || null,
+        phone: sharePhonePublic ? profile.mobile : null,
+        updatedAt: serverTimestamp(),
+      });
+      await refreshProfile();
+      showToast(t('profileUpdated'), 'success');
+      setEditing(false);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Update failed.', 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleCheckUpdate = async () => {
+    setCheckingUpdate(true);
+    const res = await checkForRemoteUpdate();
+    setCheckingUpdate(false);
+    if (res.hasUpdate && res.release) {
+      onUpdateFound(res.release);
+    } else {
+      showToast(`${t('upToDate')} (v${APP_VERSION_NAME})`, 'success');
+    }
+  };
+
+  const handleLangSwitch = async () => {
+    const next = lang === 'en' ? 'bn' : 'en';
+    toggleLang();
+    if (db) {
+      try {
+        await updateDoc(doc(db, 'users', profile.uid), {
+          preferences: { lang: next, theme },
+          updatedAt: serverTimestamp(),
+        });
+      } catch {
+        // ignore
+      }
+    }
+  };
+
+  const handleThemeSwitch = async () => {
+    const next = theme === 'dark' ? 'light' : 'dark';
+    toggleTheme();
+    if (db) {
+      try {
+        await updateDoc(doc(db, 'users', profile.uid), {
+          preferences: { lang, theme: next },
+          updatedAt: serverTimestamp(),
+        });
+      } catch {
+        // ignore
+      }
+    }
+  };
+
+  return (
+    <div className="p-4 pb-8 space-y-5 animate-fade-up">
+      <div className="flex items-center justify-between">
+        <h1 className="text-lg font-bold text-slate-900 dark:text-slate-100">{t('navProfile')}</h1>
+        <button
+          onClick={() => {
+            setFullName(profile.fullName);
+            setPresentAddress(profile.presentAddress || '');
+            setBloodAvailable(profile.bloodDonation?.available ?? false);
+            setLastDonatedDate(profile.bloodDonation?.lastDonatedDate || '');
+            setSharePhonePublic(profile.bloodDonation?.sharePhonePublic ?? false);
+            setEditing(true);
+          }}
+          className="min-h-[38px] px-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs font-semibold flex items-center gap-1.5"
+        >
+          <Edit3 className="w-3.5 h-3.5" />
+          {t('editProfile')}
+        </button>
+      </div>
+
+      {/* Digital Member ID Card */}
+      <DigitalIdCard user={profile} org={orgSettings} />
+
+      <PWAInstallButton />
+
+      {/* Menu */}
+      <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800 overflow-hidden">
+        {isAdmin && (
+          <button onClick={() => navigate('admin')} className="w-full min-h-[52px] px-4 flex items-center justify-between text-sm font-semibold text-amber-700 dark:text-amber-300">
+            <span className="flex items-center gap-3"><Shield className="w-4 h-4" />{t('adminPanel')}</span>
+            <ChevronRight className="w-4 h-4" />
+          </button>
+        )}
+        <button onClick={() => navigate('installments')} className="w-full min-h-[52px] px-4 flex items-center justify-between text-sm text-slate-800 dark:text-slate-200">
+          <span className="flex items-center gap-3"><Wallet className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />{t('installmentTracker')}</span>
+          <ChevronRight className="w-4 h-4 text-slate-400" />
+        </button>
+        <button onClick={() => navigate('receipts')} className="w-full min-h-[52px] px-4 flex items-center justify-between text-sm text-slate-800 dark:text-slate-200">
+          <span className="flex items-center gap-3"><Receipt className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />{t('receipts')}</span>
+          <ChevronRight className="w-4 h-4 text-slate-400" />
+        </button>
+        <button onClick={() => navigate('meetings')} className="w-full min-h-[52px] px-4 flex items-center justify-between text-sm text-slate-800 dark:text-slate-200">
+          <span className="flex items-center gap-3"><Calendar className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />{t('meetingAttendance')}</span>
+          <ChevronRight className="w-4 h-4 text-slate-400" />
+        </button>
+        <button onClick={() => navigate('blood')} className="w-full min-h-[52px] px-4 flex items-center justify-between text-sm text-slate-800 dark:text-slate-200">
+          <span className="flex items-center gap-3"><Droplets className="w-4 h-4 text-rose-600 dark:text-rose-400" />{t('bloodDonorStatus')}</span>
+          <span className="text-xs font-medium text-slate-500">
+            {profile.bloodDonation?.available ? t('availableToDonate') : t('unavailableToDonate')}
+          </span>
+        </button>
+        <button onClick={() => void handleLangSwitch()} className="w-full min-h-[52px] px-4 flex items-center justify-between text-sm text-slate-800 dark:text-slate-200">
+          <span className="flex items-center gap-3"><Globe className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />{t('languageSetting')}</span>
+          <span className="text-xs font-semibold text-slate-500">{lang === 'en' ? 'English' : 'বাংলা'}</span>
+        </button>
+        <button onClick={() => void handleThemeSwitch()} className="w-full min-h-[52px] px-4 flex items-center justify-between text-sm text-slate-800 dark:text-slate-200">
+          <span className="flex items-center gap-3">
+            {theme === 'dark' ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4 text-slate-600" />}
+            {t('themeSetting')}
+          </span>
+          <span className="text-xs font-semibold text-slate-500">{theme === 'dark' ? t('darkMode') : t('lightMode')}</span>
+        </button>
+        <button onClick={() => void handleCheckUpdate()} className="w-full min-h-[52px] px-4 flex items-center justify-between text-sm text-slate-800 dark:text-slate-200">
+          <span className="flex items-center gap-3"><DownloadCloud className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />{t('checkForUpdates')}</span>
+          <span className="text-xs font-mono-data text-slate-500">{checkingUpdate ? '...' : `v${APP_VERSION_NAME}`}</span>
+        </button>
+      </div>
+
+      <button
+        onClick={async () => {
+          await logout();
+          navigate('home');
+        }}
+        className="w-full min-h-[48px] rounded-2xl bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 text-sm font-semibold flex items-center justify-center gap-2 border border-rose-200/70 dark:border-rose-900"
+      >
+        <LogOut className="w-4 h-4" />
+        {t('logout')}
+      </button>
+
+      {/* Edit Profile Sheet */}
+      {editing && (
+        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-sm">
+          <form onSubmit={handleSaveProfile} className="w-full max-w-[460px] rounded-t-3xl sm:rounded-3xl bg-white dark:bg-slate-900 p-5 space-y-3.5 animate-sheet-up max-h-[90dvh] overflow-y-auto">
+            <div className="flex items-center justify-between">
+              <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">{t('editProfile')}</h2>
+              <button type="button" onClick={() => setEditing(false)} className="p-2"><X className="w-4 h-4" /></button>
+            </div>
+            <input required value={fullName} onChange={(e) => setFullName(e.target.value)} placeholder={t('fullName')} className="w-full min-h-[44px] px-4 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm" />
+            <input value={presentAddress} onChange={(e) => setPresentAddress(e.target.value)} placeholder={t('presentAddress')} className="w-full min-h-[44px] px-4 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm" />
+            <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300">
+              <input type="checkbox" checked={bloodAvailable} onChange={(e) => setBloodAvailable(e.target.checked)} />
+              {t('availableToDonate')}
+            </label>
+            <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300">
+              <input type="checkbox" checked={sharePhonePublic} onChange={(e) => setSharePhonePublic(e.target.checked)} />
+              {t('sharePhonePublic')}
+            </label>
+            <div className="space-y-1">
+              <label className="text-xs text-slate-500">{t('lastDonated')}</label>
+              <input type="date" value={lastDonatedDate} onChange={(e) => setLastDonatedDate(e.target.value)} className="w-full min-h-[42px] px-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm" />
+            </div>
+            <div className="space-y-1">
+              <label className="text-xs text-slate-500">{t('uploadPhoto')}</label>
+              <input type="file" accept="image/*" onChange={(e) => setPhotoFile(e.target.files?.[0] ?? null)} className="text-xs" />
+            </div>
+            <button type="submit" disabled={saving} className="w-full min-h-[46px] rounded-2xl bg-emerald-800 text-white text-sm font-semibold">
+              {saving ? t('loading') : t('save')}
+            </button>
+          </form>
+        </div>
+      )}
+    </div>
+  );
+}

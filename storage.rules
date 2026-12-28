@@ -1,0 +1,75 @@
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        (request.auth.token.email_verified == true && request.auth.token.email == 'shareyourthoughtssendmail@gmail.com') ||
+        firestore.exists(/databases/(default)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isImage() {
+      return request.resource.contentType.matches('image/.*');
+    }
+
+    function isAudio() {
+      return request.resource.contentType.matches('audio/.*');
+    }
+
+    function under10MB() {
+      return request.resource.size < 10 * 1024 * 1024;
+    }
+
+    // Default deny
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+
+    // Organization branding / logo
+    match /organization/{fileName} {
+      allow read: if true;
+      allow write: if isSignedIn() && isImage() && under10MB();
+    }
+
+    // Profile photos
+    match /avatars/{uid}/{fileName} {
+      allow read: if true;
+      allow write: if isSignedIn() && request.auth.uid == uid && isImage() && under10MB();
+    }
+
+    // Payment proof screenshots (owner & admin)
+    match /payments/{uid}/{fileName} {
+      allow read: if isSignedIn() && (request.auth.uid == uid || isAdmin());
+      allow write: if isSignedIn() && request.auth.uid == uid && isImage() && under10MB();
+    }
+
+    // Ledger vouchers
+    match /vouchers/{fileName} {
+      allow read: if isSignedIn();
+      allow write: if isSignedIn() && under10MB();
+    }
+
+    // Notice attachments
+    match /notices/{fileName} {
+      allow read: if true;
+      allow write: if isSignedIn() && under10MB();
+    }
+
+    // Gallery photos
+    match /gallery/{fileName} {
+      allow read: if true;
+      allow write: if isSignedIn() && isImage() && under10MB();
+    }
+
+    // Group chat media (images & voice notes)
+    match /chat/{groupId}/{fileName} {
+      allow read: if isSignedIn();
+      allow write: if isSignedIn() && (isImage() || isAudio()) && under10MB();
+    }
+  }
+}

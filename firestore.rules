@@ -1,0 +1,639 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ------------------------------------------------------------------
+    // Reusable Hardened Primitives
+    // ------------------------------------------------------------------
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isStr(val, maxLen) {
+      return val is string && val.size() <= maxLen;
+    }
+
+    function isOptStr(data, key, maxLen) {
+      return !(key in data) || data[key] == null || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isVerifiedBootstrapEmail() {
+      return isSignedIn()
+        && request.auth.token.email_verified == true
+        && request.auth.token.email == 'shareyourthoughtssendmail@gmail.com';
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        isVerifiedBootstrapEmail() ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isActiveMember() {
+      return isSignedIn() && (
+        isAdmin() ||
+        (
+          exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status == 'active'
+        )
+      );
+    }
+
+    function isGroupMember(groupId) {
+      return isSignedIn() && (
+        isAdmin() ||
+        exists(/databases/$(database)/documents/groups/$(groupId)/members/$(request.auth.uid))
+      );
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    // ------------------------------------------------------------------
+    // Validation Blueprints (called on both create and update)
+    // ------------------------------------------------------------------
+    function isValidBootstrap(data) {
+      return data.keys().hasAll(['initialized', 'superAdminUid'])
+        && data.keys().hasOnly(['initialized', 'superAdminUid', 'superAdminEmail', 'initializedAt'])
+        && data.initialized is bool
+        && isStr(data.superAdminUid, 128)
+        && isOptStr(data, 'superAdminEmail', 200);
+    }
+
+    function isValidRelease(data) {
+      return data.keys().hasAll(['versionName', 'versionCode', 'forceUpdate'])
+        && data.keys().hasOnly(['versionName', 'versionCode', 'releaseChannel', 'apkDownloadUrl', 'releaseNotesEn', 'releaseNotesBn', 'forceUpdate', 'releasedAt', 'updatedBy'])
+        && isStr(data.versionName, 40)
+        && data.versionCode is number
+        && data.forceUpdate is bool
+        && isOptStr(data, 'releaseChannel', 32)
+        && isOptStr(data, 'apkDownloadUrl', 600)
+        && isOptStr(data, 'releaseNotesEn', 3000)
+        && isOptStr(data, 'releaseNotesBn', 3000)
+        && isOptStr(data, 'updatedBy', 128);
+    }
+
+    function isValidOrgSettings(data) {
+      return data.keys().hasAll(['name', 'monthlyFee'])
+        && data.name is string && data.name.size() > 0 && data.name.size() <= 160
+        && data.monthlyFee is number && data.monthlyFee >= 0 && data.monthlyFee <= 1000000
+        && isOptStr(data, 'nameBn', 160)
+        && isOptStr(data, 'motto', 240)
+        && isOptStr(data, 'mottoBn', 240)
+        && isOptStr(data, 'estYear', 16)
+        && isOptStr(data, 'currency', 12)
+        && isOptStr(data, 'logoUrl', 600)
+        && isOptStr(data, 'address', 300)
+        && isOptStr(data, 'addressBn', 300)
+        && isOptStr(data, 'phone', 40)
+        && isOptStr(data, 'email', 200)
+        && isOptStr(data, 'facebookUrl', 300)
+        && isOptStr(data, 'missionEn', 2500)
+        && isOptStr(data, 'missionBn', 2500)
+        && isOptStr(data, 'visionEn', 2500)
+        && isOptStr(data, 'visionBn', 2500)
+        && isOptStr(data, 'privacyEn', 5000)
+        && isOptStr(data, 'privacyBn', 5000);
+    }
+
+    function isValidPaymentMethods(data) {
+      return data.keys().hasOnly(['bkash', 'nagad', 'rocket', 'bank', 'cash', 'updatedAt', 'updatedBy']);
+    }
+
+    function isValidUser(data, uid) {
+      return data.keys().hasAll(['uid', 'fullName', 'mobile', 'bloodGroup', 'status', 'role'])
+        && data.uid == uid
+        && isStr(data.fullName, 120) && data.fullName.size() > 0
+        && isStr(data.mobile, 32)
+        && data.bloodGroup in ['A+', 'A-', 'B+', 'B-', 'O+', 'O-', 'AB+', 'AB-']
+        && data.status in ['pending', 'active', 'inactive', 'rejected']
+        && data.role in ['applicant', 'member', 'committee', 'admin', 'super_admin']
+        && isOptStr(data, 'fatherName', 120)
+        && isOptStr(data, 'email', 200)
+        && isOptStr(data, 'presentAddress', 400)
+        && isOptStr(data, 'permanentAddress', 400)
+        && isOptStr(data, 'photoUrl', 600)
+        && isOptStr(data, 'designation', 100)
+        && isOptStr(data, 'designationBn', 100)
+        && isOptStr(data, 'memberId', 40)
+        && isOptStr(data, 'joiningDate', 40)
+        && isOptStr(data, 'fcmToken', 300);
+    }
+
+    function isValidPublicMember(data, uid) {
+      return data.keys().hasAll(['uid', 'fullName', 'bloodGroup', 'status', 'role'])
+        && data.uid == uid
+        && isStr(data.fullName, 120)
+        && isStr(data.bloodGroup, 8)
+        && data.status in ['pending', 'active', 'inactive', 'rejected']
+        && isStr(data.role, 32)
+        && isOptStr(data, 'photoUrl', 600)
+        && isOptStr(data, 'designation', 100)
+        && isOptStr(data, 'designationBn', 100)
+        && isOptStr(data, 'memberId', 40)
+        && isOptStr(data, 'areaName', 120)
+        && isOptStr(data, 'phone', 32)
+        && isOptStr(data, 'lastDonatedDate', 40)
+        && isOptStr(data, 'joiningDate', 40);
+    }
+
+    function isValidPayment(data) {
+      return data.keys().hasAll(['uid', 'year', 'months', 'subtotal', 'charge', 'totalPayable', 'method', 'status'])
+        && isStr(data.uid, 128)
+        && data.year is number && data.year >= 2000 && data.year <= 2100
+        && data.months is list && data.months.size() > 0 && data.months.size() <= 12
+        && data.subtotal is number && data.subtotal >= 0
+        && data.charge is number && data.charge >= 0
+        && data.totalPayable is number && data.totalPayable >= 0
+        && data.method in ['bkash', 'nagad', 'rocket', 'bank', 'cash']
+        && data.status in ['pending', 'approved', 'rejected']
+        && isOptStr(data, 'senderNumber', 40)
+        && isOptStr(data, 'trxId', 120)
+        && isOptStr(data, 'screenshotUrl', 600)
+        && isOptStr(data, 'note', 500)
+        && isOptStr(data, 'rejectionReason', 500)
+        && isOptStr(data, 'receiptNumber', 40)
+        && isOptStr(data, 'memberName', 120)
+        && isOptStr(data, 'memberId', 40);
+    }
+
+    function isValidInstallment(data) {
+      return data.keys().hasAll(['uid', 'year', 'month', 'amount', 'status'])
+        && isStr(data.uid, 128)
+        && data.year is number && data.year >= 2000 && data.year <= 2100
+        && data.month is number && data.month >= 1 && data.month <= 12
+        && data.amount is number && data.amount >= 0
+        && data.status in ['paid', 'pending']
+        && isOptStr(data, 'memberName', 120)
+        && isOptStr(data, 'memberId', 40)
+        && isOptStr(data, 'paymentId', 128)
+        && isOptStr(data, 'receiptNumber', 40);
+    }
+
+    function isValidLedgerEntry(data) {
+      return data.keys().hasAll(['type', 'title', 'category', 'amount', 'date'])
+        && data.type in ['income', 'expense']
+        && isStr(data.title, 200) && data.title.size() > 0
+        && isStr(data.category, 80)
+        && data.amount is number && data.amount >= 0
+        && isStr(data.date, 30)
+        && isOptStr(data, 'titleBn', 200)
+        && isOptStr(data, 'responsiblePerson', 120)
+        && isOptStr(data, 'notes', 1000)
+        && isOptStr(data, 'voucherUrl', 600)
+        && isOptStr(data, 'linkedReceiptNumber', 40);
+    }
+
+    function isValidNotice(data) {
+      return data.keys().hasAll(['title', 'body', 'category'])
+        && isStr(data.title, 240) && data.title.size() > 0
+        && isStr(data.body, 6000)
+        && data.category in ['urgent', 'meeting', 'event', 'general']
+        && isOptStr(data, 'titleBn', 240)
+        && isOptStr(data, 'bodyBn', 6000)
+        && isOptStr(data, 'attachmentUrl', 600)
+        && isOptStr(data, 'createdByName', 120);
+    }
+
+    function isValidEvent(data) {
+      return data.keys().hasAll(['title', 'date', 'status'])
+        && isStr(data.title, 240)
+        && isStr(data.date, 40)
+        && data.status in ['upcoming', 'past']
+        && isOptStr(data, 'titleBn', 240)
+        && isOptStr(data, 'description', 3000)
+        && isOptStr(data, 'descriptionBn', 3000)
+        && isOptStr(data, 'time', 40)
+        && isOptStr(data, 'location', 240)
+        && isOptStr(data, 'locationBn', 240)
+        && isOptStr(data, 'linkedPollId', 128)
+        && (!('rsvpCount' in data) || (data.rsvpCount is number && data.rsvpCount >= 0));
+    }
+
+    function isValidPoll(data) {
+      return data.keys().hasAll(['questionEn', 'options', 'status'])
+        && isStr(data.questionEn, 400)
+        && data.options is list && data.options.size() >= 2 && data.options.size() <= 12
+        && data.status in ['active', 'closed']
+        && isOptStr(data, 'questionBn', 400)
+        && isOptStr(data, 'descriptionEn', 1500)
+        && isOptStr(data, 'descriptionBn', 1500)
+        && (!('totalVotes' in data) || (data.totalVotes is number && data.totalVotes >= 0));
+    }
+
+    function isValidBloodRequest(data) {
+      return data.keys().hasAll(['patientName', 'bloodGroup', 'urgency', 'status', 'contactPhone'])
+        && isStr(data.patientName, 140)
+        && data.bloodGroup in ['A+', 'A-', 'B+', 'B-', 'O+', 'O-', 'AB+', 'AB-']
+        && data.urgency in ['critical', 'urgent', 'normal']
+        && data.status in ['open', 'fulfilled', 'closed']
+        && isStr(data.contactPhone, 32)
+        && isOptStr(data, 'hospital', 200)
+        && isOptStr(data, 'area', 160)
+        && isOptStr(data, 'notes', 800);
+    }
+
+    function isValidGalleryItem(data) {
+      return data.keys().hasAll(['title', 'category', 'imageUrl'])
+        && isStr(data.title, 200)
+        && isStr(data.category, 80)
+        && isStr(data.imageUrl, 600)
+        && isOptStr(data, 'titleBn', 200);
+    }
+
+    function isValidGroup(data) {
+      return data.keys().hasAll(['name', 'isOfficial'])
+        && isStr(data.name, 140)
+        && data.isOfficial is bool
+        && isOptStr(data, 'nameBn', 140)
+        && isOptStr(data, 'description', 500)
+        && isOptStr(data, 'pinnedText', 1000)
+        && isOptStr(data, 'pinnedMessageId', 128)
+        && isOptStr(data, 'lastMessageText', 500);
+    }
+
+    function isValidMessage(data, groupId) {
+      return data.keys().hasAll(['groupId', 'senderId', 'type'])
+        && data.groupId == groupId
+        && isStr(data.senderId, 128)
+        && data.type in ['text', 'image', 'voice', 'system']
+        && isOptStr(data, 'text', 4000)
+        && isOptStr(data, 'mediaUrl', 600)
+        && isOptStr(data, 'senderName', 120)
+        && isOptStr(data, 'senderDesignation', 100)
+        && isOptStr(data, 'senderPhotoUrl', 600);
+    }
+
+    function isValidNotification(data) {
+      return data.keys().hasAll(['targetUid', 'titleEn', 'read'])
+        && isStr(data.targetUid, 128)
+        && isStr(data.titleEn, 240)
+        && data.read is bool
+        && isOptStr(data, 'titleBn', 240)
+        && isOptStr(data, 'bodyEn', 1500)
+        && isOptStr(data, 'bodyBn', 1500)
+        && isOptStr(data, 'category', 60)
+        && isOptStr(data, 'linkTab', 60);
+    }
+
+    // ------------------------------------------------------------------
+    // App Config & Settings
+    // ------------------------------------------------------------------
+    match /app_config/bootstrap {
+      allow get: if true;
+      allow list: if false;
+      allow create: if isSignedIn() && isValidBootstrap(incoming()) && (
+        isAdmin() ||
+        (!exists(/databases/$(database)/documents/app_config/bootstrap) && incoming().superAdminUid == request.auth.uid)
+      );
+      allow update: if isAdmin() && isValidBootstrap(incoming());
+      allow delete: if false;
+    }
+
+    match /app_config/latest_release {
+      allow get: if true;
+      allow list: if false;
+      allow create, update: if isAdmin() && isValidRelease(incoming());
+      allow delete: if isAdmin();
+    }
+
+    match /settings/organization {
+      allow get: if true;
+      allow list: if false;
+      allow create, update: if isAdmin() && isValidOrgSettings(incoming());
+      allow delete: if false;
+    }
+
+    match /settings/payment_methods {
+      allow get: if isSignedIn();
+      allow list: if false;
+      allow create, update: if isAdmin() && isValidPaymentMethods(incoming());
+      allow delete: if false;
+    }
+
+    match /settings/counters {
+      allow get: if isAdmin();
+      allow list: if false;
+      allow create, update: if isAdmin();
+      allow delete: if false;
+    }
+
+    // ------------------------------------------------------------------
+    // Admins Lookup Table
+    // ------------------------------------------------------------------
+    match /admins/{uid} {
+      allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(uid) && (
+        isAdmin() ||
+        (
+          isOwner(uid) &&
+          !exists(/databases/$(database)/documents/app_config/bootstrap) &&
+          incoming().uid == request.auth.uid
+        )
+      );
+      allow update, delete: if isValidId(uid) && isAdmin();
+    }
+
+    // ------------------------------------------------------------------
+    // Users (PII Isolated — strictly Owner or Admin)
+    // ------------------------------------------------------------------
+    match /users/{uid} {
+      allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
+      allow list: if isAdmin() || (isSignedIn() && resource.data.uid == request.auth.uid);
+      allow create: if isValidId(uid) && isSignedIn() && isValidUser(incoming(), uid) && (
+        isAdmin() ||
+        (isOwner(uid) && incoming().role == 'applicant' && incoming().status == 'pending' && (!('designation' in incoming()) || incoming().designation == null))
+      );
+      allow update: if isValidId(uid) && isSignedIn() && isValidUser(incoming(), uid) && (
+        isAdmin() ||
+        (
+          isOwner(uid) &&
+          incoming().uid == existing().uid &&
+          incoming().role == existing().role &&
+          incoming().status == existing().status &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'fullName', 'fatherName', 'mobile', 'bloodGroup',
+            'presentAddress', 'permanentAddress', 'photoUrl',
+            'location', 'bloodDonation', 'preferences', 'fcmToken', 'updatedAt'
+          ])
+        )
+      );
+      allow delete: if isValidId(uid) && isAdmin();
+    }
+
+    // ------------------------------------------------------------------
+    // Public Members (Non-PII directory, committee, donor cards)
+    // ------------------------------------------------------------------
+    match /public_members/{uid} {
+      allow get: if isValidId(uid);
+      allow list: if true;
+      allow create: if isValidId(uid) && isSignedIn() && isValidPublicMember(incoming(), uid) && (
+        isAdmin() ||
+        (isOwner(uid) && incoming().status == 'pending' && incoming().role == 'applicant')
+      );
+      allow update: if isValidId(uid) && isSignedIn() && isValidPublicMember(incoming(), uid) && (
+        isAdmin() ||
+        (
+          isOwner(uid) &&
+          incoming().uid == existing().uid &&
+          incoming().role == existing().role &&
+          incoming().status == existing().status &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'fullName', 'bloodGroup', 'photoUrl', 'areaName',
+            'bloodAvailable', 'lastDonatedDate', 'phone', 'updatedAt'
+          ])
+        )
+      );
+      allow delete: if isValidId(uid) && isAdmin();
+    }
+
+    // ------------------------------------------------------------------
+    // Installments, Payments, Receipts
+    // ------------------------------------------------------------------
+    match /installments/{installmentKey} {
+      allow get: if isValidId(installmentKey) && (isAdmin() || (isSignedIn() && resource.data.uid == request.auth.uid));
+      allow list: if isAdmin() || (isSignedIn() && resource.data.uid == request.auth.uid);
+      allow create: if isValidId(installmentKey) && isSignedIn() && isValidInstallment(incoming()) && (
+        isAdmin() || (incoming().uid == request.auth.uid && incoming().status == 'pending')
+      );
+      allow update: if isValidId(installmentKey) && isSignedIn() && isValidInstallment(incoming()) && isAdmin();
+      allow delete: if isValidId(installmentKey) && isAdmin();
+    }
+
+    match /payments/{paymentId} {
+      allow get: if isValidId(paymentId) && (isAdmin() || (isSignedIn() && resource.data.uid == request.auth.uid));
+      allow list: if isAdmin() || (isSignedIn() && resource.data.uid == request.auth.uid);
+      allow create: if isValidId(paymentId) && isSignedIn() && isValidPayment(incoming()) && (
+        isAdmin() || (incoming().uid == request.auth.uid && incoming().status == 'pending')
+      );
+      allow update: if isValidId(paymentId) && isSignedIn() && isValidPayment(incoming()) && isAdmin();
+      allow delete: if isValidId(paymentId) && isAdmin();
+    }
+
+    match /receipts/{receiptId} {
+      allow get: if isValidId(receiptId) && (isAdmin() || (isSignedIn() && resource.data.uid == request.auth.uid));
+      allow list: if isAdmin() || (isSignedIn() && resource.data.uid == request.auth.uid);
+      allow create, update, delete: if isValidId(receiptId) && isAdmin();
+    }
+
+    // ------------------------------------------------------------------
+    // Transparent Fund Ledger
+    // ------------------------------------------------------------------
+    match /ledger_entries/{entryId} {
+      allow get: if isValidId(entryId) && (
+        isAdmin() ||
+        (isActiveMember() && get(/databases/$(database)/documents/settings/organization).data.ledgerVisibleToMembers == true)
+      );
+      allow list: if isAdmin() || (
+        isActiveMember() && get(/databases/$(database)/documents/settings/organization).data.ledgerVisibleToMembers == true
+      );
+      allow create, update: if isValidId(entryId) && isAdmin() && isValidLedgerEntry(incoming());
+      allow delete: if isValidId(entryId) && isAdmin();
+    }
+
+    // ------------------------------------------------------------------
+    // Public Organization Modules (Notices, Events, Gallery, Directory, Blood Requests)
+    // ------------------------------------------------------------------
+    match /notices/{noticeId} {
+      allow get: if isValidId(noticeId);
+      allow list: if true;
+      allow create, update: if isValidId(noticeId) && isAdmin() && isValidNotice(incoming());
+      allow delete: if isValidId(noticeId) && isAdmin();
+    }
+
+    match /events/{eventId} {
+      allow get: if isValidId(eventId);
+      allow list: if true;
+      allow create: if isValidId(eventId) && isAdmin() && isValidEvent(incoming());
+      allow update: if isValidId(eventId) && isSignedIn() && isValidEvent(incoming()) && (
+        isAdmin() ||
+        (isActiveMember() && incoming().diff(existing()).affectedKeys().hasOnly(['rsvpCount', 'updatedAt']))
+      );
+      allow delete: if isValidId(eventId) && isAdmin();
+
+      match /rsvps/{uid} {
+        allow get: if isValidId(uid) && isSignedIn();
+        allow list: if isActiveMember();
+        allow create, update: if isValidId(uid) && (isOwner(uid) || isAdmin());
+        allow delete: if isValidId(uid) && (isOwner(uid) || isAdmin());
+      }
+    }
+
+    match /meetings/{meetingId} {
+      allow get: if isValidId(meetingId) && isActiveMember();
+      allow list: if isActiveMember();
+      allow create, update, delete: if isValidId(meetingId) && isAdmin();
+
+      match /attendance/{uid} {
+        allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
+        allow list: if isActiveMember();
+        allow create, update, delete: if isValidId(uid) && isAdmin();
+      }
+    }
+
+    match /blood_requests/{requestId} {
+      allow get: if isValidId(requestId);
+      allow list: if true;
+      allow create: if isValidId(requestId) && isSignedIn() && isValidBloodRequest(incoming());
+      allow update: if isValidId(requestId) && isSignedIn() && isValidBloodRequest(incoming()) && (
+        isAdmin() || (resource.data.createdBy == request.auth.uid)
+      );
+      allow delete: if isValidId(requestId) && (isAdmin() || (isSignedIn() && resource.data.createdBy == request.auth.uid));
+    }
+
+    match /gallery/{itemId} {
+      allow get: if isValidId(itemId);
+      allow list: if true;
+      allow create, update: if isValidId(itemId) && isAdmin() && isValidGalleryItem(incoming());
+      allow delete: if isValidId(itemId) && isAdmin();
+    }
+
+    match /directory/{contactId} {
+      allow get: if isValidId(contactId);
+      allow list: if true;
+      allow create, update, delete: if isValidId(contactId) && isAdmin();
+    }
+
+    // ------------------------------------------------------------------
+    // Real-Time Polls & Voting
+    // ------------------------------------------------------------------
+    match /polls/{pollId} {
+      allow get: if isValidId(pollId) && isActiveMember();
+      allow list: if isActiveMember();
+      allow create: if isValidId(pollId) && isAdmin() && isValidPoll(incoming());
+      allow update: if isValidId(pollId) && isSignedIn() && isValidPoll(incoming()) && (
+        isAdmin() ||
+        (
+          isActiveMember() &&
+          existing().status == 'active' &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['options', 'totalVotes', 'updatedAt'])
+        )
+      );
+      allow delete: if isValidId(pollId) && isAdmin();
+
+      match /votes/{uid} {
+        allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
+        allow list: if isActiveMember() && (isAdmin() || get(/databases/$(database)/documents/polls/$(pollId)).data.anonymous == false);
+        allow create: if isValidId(uid) && isOwner(uid) && isActiveMember() && incoming().uid == request.auth.uid;
+        allow update: if isValidId(uid) && isOwner(uid) && isActiveMember() && incoming().uid == request.auth.uid;
+        allow delete: if isValidId(uid) && isAdmin();
+      }
+    }
+
+    // ------------------------------------------------------------------
+    // WhatsApp-Style Group Messaging
+    // ------------------------------------------------------------------
+    match /groups/{groupId} {
+      allow get: if isValidId(groupId) && isGroupMember(groupId);
+      allow list: if isActiveMember();
+      allow create: if isValidId(groupId) && isAdmin() && isValidGroup(incoming());
+      allow update: if isValidId(groupId) && isSignedIn() && isValidGroup(incoming()) && (
+        isAdmin() ||
+        (
+          isGroupMember(groupId) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['lastMessageText', 'lastMessageAt', 'updatedAt'])
+        )
+      );
+      allow delete: if isValidId(groupId) && isAdmin();
+
+      match /members/{uid} {
+        allow get: if isValidId(uid) && isGroupMember(groupId);
+        allow list: if isGroupMember(groupId);
+        allow create, delete: if isValidId(uid) && isAdmin();
+        allow update: if isValidId(uid) && (
+          isAdmin() ||
+          (isOwner(uid) && incoming().diff(existing()).affectedKeys().hasOnly(['muted', 'lastReadAt']))
+        );
+      }
+
+      match /messages/{messageId} {
+        allow get: if isValidId(messageId) && isGroupMember(groupId);
+        allow list: if isGroupMember(groupId);
+        allow create: if isValidId(messageId) && isValidMessage(incoming(), groupId) && (
+          isAdmin() ||
+          (
+            isGroupMember(groupId) &&
+            incoming().senderId == request.auth.uid &&
+            incoming().type != 'system' &&
+            get(/databases/$(database)/documents/groups/$(groupId)).data.adminsOnly != true
+          )
+        );
+        allow update: if isValidId(messageId) && isValidMessage(incoming(), groupId) && (
+          isAdmin() ||
+          (
+            isGroupMember(groupId) &&
+            existing().senderId == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['text', 'edited', 'deleted', 'updatedAt'])
+          ) ||
+          (
+            isGroupMember(groupId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['reactions', 'seenByCount', 'updatedAt'])
+          )
+        );
+        allow delete: if isValidId(messageId) && isAdmin();
+      }
+
+      match /typing/{uid} {
+        allow get, list: if isGroupMember(groupId);
+        allow create, update: if isValidId(uid) && isOwner(uid) && isGroupMember(groupId);
+        allow delete: if isValidId(uid) && (isOwner(uid) || isAdmin());
+      }
+    }
+
+    match /presence/{uid} {
+      allow get, list: if isActiveMember();
+      allow create, update: if isValidId(uid) && isOwner(uid);
+      allow delete: if isValidId(uid) && (isOwner(uid) || isAdmin());
+    }
+
+    // ------------------------------------------------------------------
+    // Notifications (FCM-ready)
+    // ------------------------------------------------------------------
+    match /notifications/{notifId} {
+      allow get: if isValidId(notifId) && (
+        isAdmin() ||
+        resource.data.targetUid == 'all' ||
+        (isSignedIn() && resource.data.targetUid == request.auth.uid)
+      );
+      allow list: if isAdmin() ||
+        resource.data.targetUid == 'all' ||
+        (isSignedIn() && resource.data.targetUid == request.auth.uid);
+      allow create: if isValidId(notifId) && isAdmin() && isValidNotification(incoming());
+      allow update: if isValidId(notifId) && isSignedIn() && isValidNotification(incoming()) && (
+        isAdmin() ||
+        (
+          resource.data.targetUid == request.auth.uid &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['read'])
+        )
+      );
+      allow delete: if isValidId(notifId) && isAdmin();
+    }
+
+    match /user_read_broadcasts/{uid} {
+      allow get: if isValidId(uid) && isOwner(uid);
+      allow create, update: if isValidId(uid) && isOwner(uid);
+      allow delete: if false;
+    }
+  }
+}

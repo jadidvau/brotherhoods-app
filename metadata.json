@@ -1,0 +1,6 @@
+{
+  "name": "Brotherhood'S",
+  "description": "Brotherhood'S — Mobile-first bilingual organization & somiti management platform powered by real Firebase Auth, Cloud Firestore, and Firebase Storage.",
+  "requestFramePermissions": ["geolocation", "camera", "microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
