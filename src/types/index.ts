@@ -425,6 +425,9 @@ export interface RemoteRelease {
   forceUpdate: boolean;
   releasedAt?: unknown;
   updatedBy?: string;
+  source?: 'github' | 'admin';
+  isDebugBuild?: boolean;
+  htmlUrl?: string;
 }
 
 export type AppRoute =

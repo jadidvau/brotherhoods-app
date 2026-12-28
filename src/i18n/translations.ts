@@ -279,7 +279,12 @@ export const translations = {
     later: 'Later',
     downloadingUpdate: 'Downloading update...',
     downloadComplete: 'Download ready. Opening installer...',
+    openingInstaller: 'Launching Android installer...',
+    installPermissionRequired: 'Please enable "Install unknown apps" for Brotherhood\'S in Settings, then tap Update Now again.',
+    updateDownloadError: 'Could not download update. Check your connection and try again.',
+    retryUpdate: 'Retry Update',
     forceUpdateNotice: 'This update is required to continue using the app.',
+    debugBuildWarningShort: 'Note: This is a debug-signed APK. If installation fails due to signature mismatch, uninstall the old app once or configure permanent keystore secrets.',
 
     // Custom Installment Schedule
     notSet: 'Not Set',
@@ -650,7 +655,12 @@ export const translations = {
     later: 'পরে',
     downloadingUpdate: 'আপডেট ডাউনলোড হচ্ছে...',
     downloadComplete: 'ডাউনলোড সম্পন্ন। ইনস্টলার খুলছে...',
+    openingInstaller: 'অ্যান্ড্রয়েড ইনস্টলার চালু হচ্ছে...',
+    installPermissionRequired: 'সেটিংস থেকে Brotherhood\'S-এর জন্য "Install unknown apps" চালু করে আবার "এখনই আপডেট করুন" ট্যাপ করুন।',
+    updateDownloadError: 'আপডেট ডাউনলোড করা যায়নি। ইন্টারনেট সংযোগ পরীক্ষা করে আবার চেষ্টা করুন।',
+    retryUpdate: 'আবার চেষ্টা করুন',
     forceUpdateNotice: 'অ্যাপটি ব্যবহার চালিয়ে যেতে এই আপডেটটি আবশ্যক।',
+    debugBuildWarningShort: 'নোট: এটি ডিবাগ-সাইনড APK। সিগনেচার না মিললে পুরোনো অ্যাপ একবার আনইনস্টল করুন অথবা স্থায়ী কীস্টোর সেটআপ করুন।',
 
     // Custom Installment Schedule
     notSet: 'নির্ধারিত নয়',

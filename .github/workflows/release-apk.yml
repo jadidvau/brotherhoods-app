@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       version_name:
-        description: 'Optional override for version name (e.g. 1.0.1)'
+        description: 'Optional override for version name (e.g. 1.1.2)'
         required: false
         type: string
 
@@ -34,6 +34,11 @@ jobs:
           distribution: 'temurin'
           java-version: '21'
 
+      - name: Set up Python 3 for icon generation
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
       - name: Extract app version from src/config/appVersion.ts
         id: app_ver
         env:
@@ -57,11 +62,7 @@ jobs:
 
       - name: Install dependencies
         run: |
-          if [ -f package-lock.json ]; then
-            npm ci
-          else
-            npm install --legacy-peer-deps
-          fi
+          npm install --legacy-peer-deps
 
       - name: Validate & write Firebase production env variables
         env:
@@ -110,7 +111,10 @@ jobs:
         run: npm run build
 
       - name: Install Capacitor CLI & Android platform
-        run: npm install --no-save --legacy-peer-deps @capacitor/core @capacitor/cli @capacitor/android
+        run: |
+          CAP_MAJOR=$(node -p "require('./node_modules/@capacitor/core/package.json').version.split('.')[0]")
+          echo "Installing @capacitor/cli@${CAP_MAJOR} and @capacitor/android@${CAP_MAJOR}"
+          npm install --no-save --legacy-peer-deps "@capacitor/cli@${CAP_MAJOR}" "@capacitor/android@${CAP_MAJOR}"
 
       - name: Initialize Android project if missing & sync web build
         run: |
@@ -119,12 +123,54 @@ jobs:
           fi
           npx cap sync android
 
+      - name: Configure native ApkInstaller plugin, permissions & FileProvider
+        run: |
+          JAVA_DIR="android/app/src/main/java/com/brotherhoods/app"
+          mkdir -p "$JAVA_DIR"
+          cp android-overrides/ApkInstallerPlugin.java "$JAVA_DIR/ApkInstallerPlugin.java"
+
+          cat <<'EOF' > "$JAVA_DIR/MainActivity.java"
+          package com.brotherhoods.app;
+
+          import android.os.Bundle;
+          import com.getcapacitor.BridgeActivity;
+
+          public class MainActivity extends BridgeActivity {
+              @Override
+              public void onCreate(Bundle savedInstanceState) {
+                  registerPlugin(ApkInstallerPlugin.class);
+                  super.onCreate(savedInstanceState);
+              }
+          }
+          EOF
+
+          MANIFEST="android/app/src/main/AndroidManifest.xml"
+          if ! grep -q "android.permission.REQUEST_INSTALL_PACKAGES" "$MANIFEST"; then
+            sed -i 's|<application|    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />\n\n    <application|' "$MANIFEST"
+          fi
+
+          mkdir -p android/app/src/main/res/xml
+          cat <<'EOF' > android/app/src/main/res/xml/file_paths.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <paths xmlns:android="http://schemas.android.com/apk/res/android">
+              <external-path name="my_images" path="." />
+              <external-files-path name="external_downloads" path="Download/" />
+              <cache-path name="my_cache_images" path="." />
+              <files-path name="internal_files" path="." />
+          </paths>
+          EOF
+
+      - name: Replace default Capacitor icons & splash screens with Brotherhood'S emblem
+        run: |
+          python3 -m pip install --quiet Pillow
+          python3 scripts/generate-android-icons.py
+
       - name: Patch Android versionName & versionCode
         run: |
           sed -i "s/versionCode [0-9]\+/versionCode ${{ steps.app_ver.outputs.version_code }}/g" android/app/build.gradle
           sed -i "s/versionName \"[^\"]*\"/versionName \"${{ steps.app_ver.outputs.version_name }}\"/g" android/app/build.gradle
 
-      - name: Build APK (Signed Release or Installable Debug fallback)
+      - name: Build APK (Permanent Signed Release or Debug fallback)
         id: build_apk
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -133,27 +179,53 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && [ -n "$ANDROID_KEY_ALIAS" ] && [ -n "$ANDROID_KEY_PASSWORD" ]; then
-            echo "Signing release APK with configured keystore secrets..."
-            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > android/app/release.keystore
+            echo "Signing release APK with permanent keystore secrets..."
+            KEYSTORE_PATH="${GITHUB_WORKSPACE}/android/app/release.keystore"
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\n\r ' | base64 -d > "$KEYSTORE_PATH"
             cd android && ./gradlew assembleRelease \
-              -Pandroid.injected.signing.store.file=release.keystore \
+              -Pandroid.injected.signing.store.file="${KEYSTORE_PATH}" \
               -Pandroid.injected.signing.store.password="${ANDROID_KEYSTORE_PASSWORD}" \
               -Pandroid.injected.signing.key.alias="${ANDROID_KEY_ALIAS}" \
               -Pandroid.injected.signing.key.password="${ANDROID_KEY_PASSWORD}"
             APK_SRC="app/build/outputs/apk/release/app-release.apk"
-            APK_FILE="brotherhoods-v${{ steps.app_ver.outputs.version_name }}-${{ steps.app_ver.outputs.version_code }}-release.apk"
+            if [ ! -f "$APK_SRC" ]; then
+              echo "::error::Signed release APK was not generated at ${APK_SRC}"
+              exit 1
+            fi
+            APK_FILE="brotherhoods-v${{ steps.app_ver.outputs.version_name }}-${{ steps.app_ver.outputs.version_code }}.apk"
             BUILD_TYPE="release-signed"
+            CERT_INFO=""
+            APKSIGNER=$(find "${ANDROID_SDK_ROOT:-$ANDROID_HOME}/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)
+            if [ -n "$APKSIGNER" ]; then
+              CERT_SHA=$("$APKSIGNER" verify --print-certs "$APK_SRC" | grep -m 1 "SHA-256 digest:" | awk '{print $NF}' || true)
+              if [ -n "$CERT_SHA" ]; then
+                echo "Verified APK SHA-256 signing fingerprint: ${CERT_SHA}"
+                echo "cert_sha=${CERT_SHA}" >> "$GITHUB_OUTPUT"
+              fi
+            fi
+            WARNING_BLOCK=""
           else
-            echo "::notice::Signing keystore secrets not fully configured — building installable debug APK (app-debug.apk) so the workflow succeeds on first run."
+            echo "::warning::Permanent signing keystore secrets not configured. Building debug APK fallback — in-place upgrades over differently signed builds will fail with INSTALL_FAILED_UPDATE_INCOMPATIBLE (-7)."
             cd android && ./gradlew assembleDebug
             APK_SRC="app/build/outputs/apk/debug/app-debug.apk"
             APK_FILE="brotherhoods-v${{ steps.app_ver.outputs.version_name }}-${{ steps.app_ver.outputs.version_code }}-debug.apk"
             BUILD_TYPE="debug"
+            echo "cert_sha=debug-key" >> "$GITHUB_OUTPUT"
+            WARNING_BLOCK="⚠️ **Warning (Debug Signing Key Fallback):** This APK was built with an ephemeral Android debug key because the 4 permanent keystore secrets (\`ANDROID_KEYSTORE_BASE64\`, \`ANDROID_KEYSTORE_PASSWORD\`, \`ANDROID_KEY_ALIAS\`, \`ANDROID_KEY_PASSWORD\`) are not set yet. In-place upgrades over a previous build may fail with \`INSTALL_FAILED_UPDATE_INCOMPATIBLE\` (\`Failed to install (-7)\`). Follow \`KEYSTORE_SETUP.md\` once to fix this permanently."
           fi
           cp "${APK_SRC}" "../${APK_FILE}"
           echo "apk_file=${APK_FILE}" >> "$GITHUB_OUTPUT"
           echo "build_type=${BUILD_TYPE}" >> "$GITHUB_OUTPUT"
+          {
+            echo "warning_block<<RELEASE_WARN_EOF"
+            echo "${WARNING_BLOCK}"
+            echo "RELEASE_WARN_EOF"
+          } >> "$GITHUB_OUTPUT"
           ls -lh "../${APK_FILE}"
+
+      - name: Remove temporary keystore file
+        if: always()
+        run: rm -f android/app/release.keystore
 
       - name: Upload APK as workflow artifact
         uses: actions/upload-artifact@v4
@@ -168,11 +240,15 @@ jobs:
           tag_name: ${{ steps.app_ver.outputs.release_tag }}
           name: "Brotherhood'S ${{ steps.app_ver.outputs.release_tag }}"
           body: |
-            Automated Android APK build for **Brotherhood'S**.
-            - Version: `${{ steps.app_ver.outputs.version_name }}` (code `${{ steps.app_ver.outputs.version_code }}`)
-            - Build type: `${{ steps.build_apk.outputs.build_type }}`
-            - Direct APK URL (paste into Admin Panel → Release Manager):
+            Automated Android APK release for **Brotherhood'S**.
+
+            - **Version:** `${{ steps.app_ver.outputs.version_name }}` (code `${{ steps.app_ver.outputs.version_code }}`)
+            - **Build type:** `${{ steps.build_apk.outputs.build_type }}`
+            - **Signing SHA-256:** `${{ steps.build_apk.outputs.cert_sha }}`
+            - **Direct APK URL:**
               `https://github.com/${{ github.repository }}/releases/download/${{ steps.app_ver.outputs.release_tag }}/${{ steps.build_apk.outputs.apk_file }}`
+
+            ${{ steps.build_apk.outputs.warning_block }}
           files: ${{ steps.build_apk.outputs.apk_file }}
           make_latest: 'true'
         env:
