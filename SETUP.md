@@ -38,7 +38,7 @@ In **Admin Panel → Members → Pending Applications**, assigning a designation
 - Sends a personal approval notification
 
 ## 4. Capacitor Android APK Pipeline (GitHub Actions)
-The repo includes `capacitor.config.ts` and `.github/workflows/release-apk.yml`.
+The repo includes `capacitor.config.json` and `.github/workflows/release-apk.yml`.
 
 ### Required GitHub Repository Secrets
 Add these under **GitHub Repo → Settings → Secrets and variables → Actions**:
