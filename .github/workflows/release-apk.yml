@@ -1,22 +1,22 @@
 name: Build & Release Android APK
 
 on:
+  push:
+    branches:
+      - main
   workflow_dispatch:
     inputs:
       version_name:
-        description: 'Version name (e.g. 1.0.1)'
+        description: 'Optional override for version name (e.g. 1.0.1)'
         required: false
         type: string
-  push:
-    tags:
-      - 'v*'
 
 permissions:
   contents: write
 
 jobs:
-  build-android-release:
-    name: Compile Signed Release APK
+  build-android-apk:
+    name: Build Installable Android APK
     runs-on: ubuntu-latest
 
     steps:
@@ -27,32 +27,43 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '20'
-          cache: 'npm'
 
-      - name: Set up Java 17 (Temurin)
+      - name: Set up Java 21 (Temurin)
         uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
-          java-version: '17'
+          java-version: '21'
 
       - name: Extract app version from src/config/appVersion.ts
         id: app_ver
+        env:
+          INPUT_VERSION_NAME: ${{ github.event.inputs.version_name }}
         run: |
-          if [ -n "${{ github.event.inputs.version_name }}" ]; then
-            VERSION_NAME="${{ github.event.inputs.version_name }}"
+          if [ -n "$INPUT_VERSION_NAME" ]; then
+            VERSION_NAME="$INPUT_VERSION_NAME"
           else
             VERSION_NAME=$(grep -oP "APP_VERSION_NAME\s*=\s*['\"]\K[^'\"]+" src/config/appVersion.ts)
           fi
           VERSION_CODE=$(grep -oP "APP_VERSION_CODE\s*=\s*\K[0-9]+" src/config/appVersion.ts)
+          if [ -z "$VERSION_NAME" ] || [ -z "$VERSION_CODE" ]; then
+            echo "::error::Could not extract APP_VERSION_NAME or APP_VERSION_CODE from src/config/appVersion.ts"
+            exit 1
+          fi
+          RELEASE_TAG="v${VERSION_NAME}-${VERSION_CODE}"
           echo "version_name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
           echo "version_code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
-          echo "apk_name=brotherhoods-v${VERSION_NAME}.apk" >> "$GITHUB_OUTPUT"
-          echo "Release target: v${VERSION_NAME} (code ${VERSION_CODE})"
+          echo "release_tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+          echo "Target release: ${RELEASE_TAG}"
 
       - name: Install dependencies
-        run: npm ci
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install --legacy-peer-deps
+          fi
 
-      - name: Write production Firebase env variables
+      - name: Validate & write Firebase production env variables
         env:
           VITE_FIREBASE_API_KEY: ${{ secrets.VITE_FIREBASE_API_KEY }}
           VITE_FIREBASE_AUTH_DOMAIN: ${{ secrets.VITE_FIREBASE_AUTH_DOMAIN }}
@@ -62,6 +73,29 @@ jobs:
           VITE_FIREBASE_APP_ID: ${{ secrets.VITE_FIREBASE_APP_ID }}
           VITE_FIREBASE_FIRESTORE_DATABASE_ID: ${{ secrets.VITE_FIREBASE_FIRESTORE_DATABASE_ID }}
         run: |
+          MISSING=""
+          for VAR in \
+            VITE_FIREBASE_API_KEY \
+            VITE_FIREBASE_AUTH_DOMAIN \
+            VITE_FIREBASE_PROJECT_ID \
+            VITE_FIREBASE_STORAGE_BUCKET \
+            VITE_FIREBASE_MESSAGING_SENDER_ID \
+            VITE_FIREBASE_APP_ID \
+            VITE_FIREBASE_FIRESTORE_DATABASE_ID; do
+            if [ -z "${!VAR}" ]; then
+              MISSING="${MISSING} ${VAR}"
+            fi
+          done
+
+          if [ -n "$MISSING" ]; then
+            echo "::error::Missing required GitHub Secrets:${MISSING}. Add them in Repo Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+
+          if [ ! -f firebase-applet-config.json ]; then
+            echo '{}' > firebase-applet-config.json
+          fi
+
           cat <<EOF > .env.production
           VITE_FIREBASE_API_KEY=${VITE_FIREBASE_API_KEY}
           VITE_FIREBASE_AUTH_DOMAIN=${VITE_FIREBASE_AUTH_DOMAIN}
@@ -72,13 +106,13 @@ jobs:
           VITE_FIREBASE_FIRESTORE_DATABASE_ID=${VITE_FIREBASE_FIRESTORE_DATABASE_ID}
           EOF
 
-      - name: Build web production bundle
+      - name: Build web production bundle (dist/)
         run: npm run build
 
-      - name: Install Capacitor CLI & Android packages
-        run: npm install --no-save @capacitor/core @capacitor/cli @capacitor/android @capacitor/filesystem @capacitor/push-notifications
+      - name: Install Capacitor CLI & Android platform
+        run: npm install --no-save --legacy-peer-deps @capacitor/core @capacitor/cli @capacitor/android
 
-      - name: Add Android platform if missing & sync web bundle
+      - name: Initialize Android project if missing & sync web build
         run: |
           if [ ! -d "android" ]; then
             npx cap add android
@@ -90,47 +124,56 @@ jobs:
           sed -i "s/versionCode [0-9]\+/versionCode ${{ steps.app_ver.outputs.version_code }}/g" android/app/build.gradle
           sed -i "s/versionName \"[^\"]*\"/versionName \"${{ steps.app_ver.outputs.version_name }}\"/g" android/app/build.gradle
 
-      - name: Decode Release Keystore & sign APK
+      - name: Build APK (Signed Release or Installable Debug fallback)
+        id: build_apk
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          if [ -z "$ANDROID_KEYSTORE_BASE64" ]; then
-            echo "::warning::ANDROID_KEYSTORE_BASE64 secret not set — building unsigned release APK."
-            cd android && ./gradlew assembleRelease
-            cp app/build/outputs/apk/release/app-release-unsigned.apk "../${{ steps.app_ver.outputs.apk_name }}"
-          else
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && [ -n "$ANDROID_KEY_ALIAS" ] && [ -n "$ANDROID_KEY_PASSWORD" ]; then
+            echo "Signing release APK with configured keystore secrets..."
             echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > android/app/release.keystore
-            cat <<EOF >> android/gradle.properties
-          RELEASE_STORE_FILE=release.keystore
-          RELEASE_STORE_PASSWORD=${ANDROID_KEYSTORE_PASSWORD}
-          RELEASE_KEY_ALIAS=${ANDROID_KEY_ALIAS}
-          RELEASE_KEY_PASSWORD=${ANDROID_KEY_PASSWORD}
-          EOF
             cd android && ./gradlew assembleRelease \
               -Pandroid.injected.signing.store.file=release.keystore \
               -Pandroid.injected.signing.store.password="${ANDROID_KEYSTORE_PASSWORD}" \
               -Pandroid.injected.signing.key.alias="${ANDROID_KEY_ALIAS}" \
               -Pandroid.injected.signing.key.password="${ANDROID_KEY_PASSWORD}"
-            cp app/build/outputs/apk/release/app-release.apk "../${{ steps.app_ver.outputs.apk_name }}"
+            APK_SRC="app/build/outputs/apk/release/app-release.apk"
+            APK_FILE="brotherhoods-v${{ steps.app_ver.outputs.version_name }}-${{ steps.app_ver.outputs.version_code }}-release.apk"
+            BUILD_TYPE="release-signed"
+          else
+            echo "::notice::Signing keystore secrets not fully configured — building installable debug APK (app-debug.apk) so the workflow succeeds on first run."
+            cd android && ./gradlew assembleDebug
+            APK_SRC="app/build/outputs/apk/debug/app-debug.apk"
+            APK_FILE="brotherhoods-v${{ steps.app_ver.outputs.version_name }}-${{ steps.app_ver.outputs.version_code }}-debug.apk"
+            BUILD_TYPE="debug"
           fi
+          cp "${APK_SRC}" "../${APK_FILE}"
+          echo "apk_file=${APK_FILE}" >> "$GITHUB_OUTPUT"
+          echo "build_type=${BUILD_TYPE}" >> "$GITHUB_OUTPUT"
+          ls -lh "../${APK_FILE}"
+
+      - name: Upload APK as workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: brotherhoods-apk-${{ steps.app_ver.outputs.release_tag }}
+          path: ${{ steps.build_apk.outputs.apk_file }}
+          retention-days: 30
 
       - name: Publish APK to GitHub Releases
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v${{ steps.app_ver.outputs.version_name }}
-          name: "Brotherhood'S v${{ steps.app_ver.outputs.version_name }}"
+          tag_name: ${{ steps.app_ver.outputs.release_tag }}
+          name: "Brotherhood'S ${{ steps.app_ver.outputs.release_tag }}"
           body: |
-            Automated release build of **Brotherhood'S** Android APK.
+            Automated Android APK build for **Brotherhood'S**.
             - Version: `${{ steps.app_ver.outputs.version_name }}` (code `${{ steps.app_ver.outputs.version_code }}`)
-            - Download URL for Firestore `app_config/latest_release.apkDownloadUrl`:
-              `https://github.com/${{ github.repository }}/releases/download/v${{ steps.app_ver.outputs.version_name }}/${{ steps.app_ver.outputs.apk_name }}`
-          files: ${{ steps.app_ver.outputs.apk_name }}
+            - Build type: `${{ steps.build_apk.outputs.build_type }}`
+            - Direct APK URL (paste into Admin Panel → Release Manager):
+              `https://github.com/${{ github.repository }}/releases/download/${{ steps.app_ver.outputs.release_tag }}/${{ steps.build_apk.outputs.apk_file }}`
+          files: ${{ steps.build_apk.outputs.apk_file }}
+          make_latest: 'true'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Output direct APK URL
-        run: |
-          echo "DIRECT_APK_URL=https://github.com/${{ github.repository }}/releases/download/v${{ steps.app_ver.outputs.version_name }}/${{ steps.app_ver.outputs.apk_name }}"
