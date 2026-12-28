@@ -147,6 +147,7 @@ export function AdminPage({ navigate }: { navigate: (r: AppRoute) => void }) {
   const [estYear, setEstYear] = useState(orgSettings?.estYear || '');
   const [monthlyFee, setMonthlyFee] = useState(String(orgSettings?.monthlyFee ?? 0));
   const [phone, setPhone] = useState(orgSettings?.phone || '');
+  const [supportWhatsapp, setSupportWhatsapp] = useState(orgSettings?.supportWhatsapp || '');
   const [email, setEmail] = useState(orgSettings?.email || '');
   const [address, setAddress] = useState(orgSettings?.address || '');
   const [facebookUrl, setFacebookUrl] = useState(orgSettings?.facebookUrl || '');
@@ -302,6 +303,7 @@ export function AdminPage({ navigate }: { navigate: (r: AppRoute) => void }) {
     setEstYear(orgSettings.estYear || '');
     setMonthlyFee(String(orgSettings.monthlyFee ?? 0));
     setPhone(orgSettings.phone || '');
+    setSupportWhatsapp(orgSettings.supportWhatsapp || '');
     setEmail(orgSettings.email || '');
     setAddress(orgSettings.address || '');
     setFacebookUrl(orgSettings.facebookUrl || '');
@@ -657,6 +659,7 @@ export function AdminPage({ navigate }: { navigate: (r: AppRoute) => void }) {
           currency: '৳',
           logoUrl,
           phone: phone.trim(),
+          supportWhatsapp: supportWhatsapp.trim(),
           email: email.trim(),
           address: address.trim(),
           facebookUrl: facebookUrl.trim(),
@@ -1494,6 +1497,10 @@ export function AdminPage({ navigate }: { navigate: (r: AppRoute) => void }) {
               <input type="number" min="0" value={monthlyFee} onChange={(e) => setMonthlyFee(e.target.value)} placeholder="Reference Rate (optional)" className="min-h-[42px] px-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm" />
             </div>
             <input value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="Official Phone" className="w-full min-h-[42px] px-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm" />
+            <div className="space-y-1">
+              <label className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">{t('supportWhatsappLabel')}</label>
+              <input value={supportWhatsapp} onChange={(e) => setSupportWhatsapp(e.target.value)} placeholder={t('supportWhatsappPlaceholder')} className="w-full min-h-[42px] px-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm" />
+            </div>
             <input value={email} onChange={(e) => setEmail(e.target.value)} placeholder="Official Email" className="w-full min-h-[42px] px-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm" />
             <input value={address} onChange={(e) => setAddress(e.target.value)} placeholder="Address" className="w-full min-h-[42px] px-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm" />
             <input value={facebookUrl} onChange={(e) => setFacebookUrl(e.target.value)} placeholder="Facebook URL" className="w-full min-h-[42px] px-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm" />

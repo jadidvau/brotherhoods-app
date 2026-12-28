@@ -5,6 +5,7 @@ import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import { useToast } from '../context/ToastContext';
 import { EConsentCard } from '../components/EConsent';
+import { WhatsAppHelpButton } from '../components/WhatsAppHelpButton';
 import { bootstrapSuperAdmin } from '../services/adminActions';
 import { safeFileName, uploadFileToStorage } from '../services/storageService';
 import type { AppRoute, BloodGroup } from '../types';
@@ -216,6 +217,11 @@ export function LoginPage({ navigate }: { navigate: (r: AppRoute) => void }) {
           >
             {t('continueAsGuest')}
           </button>
+
+          <WhatsAppHelpButton
+            variant="card"
+            whatsappNumber={orgSettings?.supportWhatsapp || orgSettings?.phone}
+          />
         </div>
       </div>
 

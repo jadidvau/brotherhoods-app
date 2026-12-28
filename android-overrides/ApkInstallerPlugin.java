@@ -7,6 +7,7 @@ import android.os.Build;
 import android.os.Environment;
 import android.provider.Settings;
 
+import androidx.core.app.NotificationManagerCompat;
 import androidx.core.content.FileProvider;
 
 import com.getcapacitor.JSObject;
@@ -245,6 +246,64 @@ public class ApkInstallerPlugin extends Plugin {
             call.resolve(result);
         } catch (Exception ex) {
             call.reject("Could not launch Android installer: " + ex.getMessage(), ex);
+        }
+    }
+
+    @PluginMethod
+    public void getPermissionStatus(PluginCall call) {
+        Context context = getContext();
+        boolean notificationsEnabled = NotificationManagerCompat.from(context).areNotificationsEnabled();
+        boolean overlayGranted = Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(context);
+        boolean canInstall = Build.VERSION.SDK_INT < Build.VERSION_CODES.O || context.getPackageManager().canRequestPackageInstalls();
+
+        JSObject result = new JSObject();
+        result.put("notificationsEnabled", notificationsEnabled);
+        result.put("overlayGranted", overlayGranted);
+        result.put("canInstallPackages", canInstall);
+        call.resolve(result);
+    }
+
+    @PluginMethod
+    public void openNotificationSettings(PluginCall call) {
+        try {
+            Context context = getContext();
+            Intent intent = new Intent();
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                intent.setAction(Settings.ACTION_APP_NOTIFICATION_SETTINGS);
+                intent.putExtra(Settings.EXTRA_APP_PACKAGE, context.getPackageName());
+            } else {
+                intent.setAction(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+                intent.setData(Uri.parse("package:" + context.getPackageName()));
+            }
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            context.startActivity(intent);
+            call.resolve();
+        } catch (Exception ex) {
+            call.reject("Could not open notification settings: " + ex.getMessage(), ex);
+        }
+    }
+
+    @PluginMethod
+    public void openOverlaySettings(PluginCall call) {
+        try {
+            Context context = getContext();
+            Intent intent;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                intent = new Intent(
+                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                        Uri.parse("package:" + context.getPackageName())
+                );
+            } else {
+                intent = new Intent(
+                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.parse("package:" + context.getPackageName())
+                );
+            }
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            context.startActivity(intent);
+            call.resolve();
+        } catch (Exception ex) {
+            call.reject("Could not open overlay settings: " + ex.getMessage(), ex);
         }
     }
 

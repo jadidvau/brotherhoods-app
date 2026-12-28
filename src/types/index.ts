@@ -84,6 +84,7 @@ export interface OrganizationSettings {
   address?: string;
   addressBn?: string;
   phone?: string;
+  supportWhatsapp?: string;
   email?: string;
   facebookUrl?: string;
   missionEn?: string;

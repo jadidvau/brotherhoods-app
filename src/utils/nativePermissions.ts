@@ -1,0 +1,70 @@
+import { Capacitor, registerPlugin } from '@capacitor/core';
+
+interface SystemSettingsBridge {
+  getPermissionStatus(): Promise<{
+    notificationsEnabled: boolean;
+    overlayGranted: boolean;
+    canInstallPackages: boolean;
+  }>;
+  openNotificationSettings(): Promise<void>;
+  openOverlaySettings(): Promise<void>;
+}
+
+const SystemSettings = registerPlugin<SystemSettingsBridge>('ApkInstaller');
+
+export function isAndroidNative(): boolean {
+  return Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android';
+}
+
+export function getWebNotificationPermission(): NotificationPermission | 'unsupported' {
+  if (typeof window === 'undefined' || typeof Notification === 'undefined') {
+    return 'unsupported';
+  }
+  return Notification.permission;
+}
+
+export async function requestAlertPermission(): Promise<'granted' | 'denied' | 'default' | 'native_settings' | 'unsupported'> {
+  if (isAndroidNative() && Capacitor.isPluginAvailable('ApkInstaller')) {
+    try {
+      const status = await SystemSettings.getPermissionStatus();
+      if (status.notificationsEnabled) return 'granted';
+      await SystemSettings.openNotificationSettings();
+      return 'native_settings';
+    } catch {
+      return 'unsupported';
+    }
+  }
+
+  if (typeof window === 'undefined' || typeof Notification === 'undefined') {
+    return 'unsupported';
+  }
+  try {
+    return await Notification.requestPermission();
+  } catch {
+    return 'denied';
+  }
+}
+
+export async function openAndroidOverlaySettings(): Promise<boolean> {
+  if (isAndroidNative() && Capacitor.isPluginAvailable('ApkInstaller')) {
+    try {
+      await SystemSettings.openOverlaySettings();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+export async function openAndroidNotificationSettings(): Promise<boolean> {
+  if (isAndroidNative() && Capacitor.isPluginAvailable('ApkInstaller')) {
+    try {
+      await SystemSettings.openNotificationSettings();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}

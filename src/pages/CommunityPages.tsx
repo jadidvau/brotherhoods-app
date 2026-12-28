@@ -40,6 +40,7 @@ import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import { useToast } from '../context/ToastContext';
 import { Avatar } from '../components/Avatar';
+import { WhatsAppHelpButton } from '../components/WhatsAppHelpButton';
 import { EmptyState } from '../components/EmptyState';
 import { NoticeDetailModal, getNoticeCategoryBadge } from '../components/NoticeDetailModal';
 import { CardSkeleton } from '../components/Skeletons';
@@ -1088,6 +1089,12 @@ export function AboutPage({ navigate }: { navigate: (r: AppRoute) => void }) {
           </p>
         </div>
       )}
+
+      {/* Direct WhatsApp Admin Support */}
+      <WhatsAppHelpButton
+        variant="card"
+        whatsappNumber={orgSettings?.supportWhatsapp || orgSettings?.phone}
+      />
 
       {/* About Developer Footer Entry */}
       <button

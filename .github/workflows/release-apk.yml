@@ -145,9 +145,14 @@ jobs:
           EOF
 
           MANIFEST="android/app/src/main/AndroidManifest.xml"
-          if ! grep -q "android.permission.REQUEST_INSTALL_PACKAGES" "$MANIFEST"; then
-            sed -i 's|<application|    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />\n\n    <application|' "$MANIFEST"
-          fi
+          for PERM in \
+            "android.permission.REQUEST_INSTALL_PACKAGES" \
+            "android.permission.POST_NOTIFICATIONS" \
+            "android.permission.SYSTEM_ALERT_WINDOW"; do
+            if ! grep -q "$PERM" "$MANIFEST"; then
+              sed -i "s|<application|    <uses-permission android:name=\"${PERM}\" />\n\n    <application|" "$MANIFEST"
+            fi
+          done
 
           mkdir -p android/app/src/main/res/xml
           cat <<'EOF' > android/app/src/main/res/xml/file_paths.xml

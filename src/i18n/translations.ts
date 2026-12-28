@@ -392,6 +392,32 @@ export const translations = {
     devNoMatchingPapers: 'No listed papers directly tagged under this topic yet',
     devShowAllPapers: 'Show all papers',
     devFooterNote: 'Crafted by Jadid Mollik · Creator & Research Profile',
+
+    // Floating Chat Bubble & Alerts
+    floatingChatBubble: 'Floating Chat Bubble',
+    floatingChatBubbleDesc: 'Keep a draggable quick-chat head over other screens',
+    floatingChatAlerts: 'Sound & Vibration Alerts',
+    floatingChatAlertsDesc: 'Subtle chime & preview pill on new messages',
+    bubbleHiddenToast: 'Chat bubble hidden. Re-enable anytime in Profile settings.',
+    dragToHide: 'Drag here to hide',
+    quickChatSubtitle: 'Quick-Chat Popup',
+    openFullChat: 'Full Chat',
+    typeMessagePlaceholder: 'Type a quick reply...',
+    adminsOnlyChat: 'Only admins can send messages in this group.',
+    chatNotificationsTitle: 'Push & Floating Chat Alerts',
+    chatNotificationsDesc: 'Allow alerts so you never miss important group messages or notices.',
+    enableNotificationsBtn: 'Enable Alerts',
+    notificationsEnabledBadge: 'Enabled',
+    notificationsBlockedBadge: 'Blocked',
+    androidOverlaySettingsBtn: 'Android Overlay Settings',
+    androidNotificationSettingsBtn: 'Android Notification Settings',
+    permissionsUpdatedToast: 'Notification preference updated.',
+
+    // WhatsApp Direct Admin Support
+    helpChatAdmin: 'Help / Chat with Admin',
+    helpChatAdminSubtitle: 'Message Brotherhood\'S Admin directly on WhatsApp',
+    supportWhatsappLabel: 'Support WhatsApp Number',
+    supportWhatsappPlaceholder: 'e.g. 8801904031478 (defaults to org phone)',
   },
   bn: {
     appName: "Brotherhood'S",
@@ -786,6 +812,32 @@ export const translations = {
     devNoMatchingPapers: 'এই বিষয়ে এখনো তালিকাভুক্ত প্রবন্ধ যুক্ত হয়নি',
     devShowAllPapers: 'সব প্রবন্ধ দেখুন',
     devFooterNote: 'নির্মাতা: Jadid Mollik · গবেষণা প্রোফাইল',
+
+    // Floating Chat Bubble & Alerts
+    floatingChatBubble: 'ফ্লোটিং চ্যাট বাবল',
+    floatingChatBubbleDesc: 'অন্যান্য স্ক্রিনের ওপর ড্র্যাগযোগ্য কুইক-চ্যাট হেড রাখুন',
+    floatingChatAlerts: 'সাউন্ড ও ভাইব্রেশন অ্যালার্ট',
+    floatingChatAlertsDesc: 'নতুন মেসেজে মৃদু শব্দ ও প্রিভিউ পিল দেখাবে',
+    bubbleHiddenToast: 'চ্যাট বাবল লুকানো হয়েছে। প্রোফাইল সেটিংস থেকে আবার চালু করতে পারবেন।',
+    dragToHide: 'লুকাতে এখানে টেনে আনুন',
+    quickChatSubtitle: 'কুইক-চ্যাট পপআপ',
+    openFullChat: 'পূর্ণ চ্যাট',
+    typeMessagePlaceholder: 'দ্রুত উত্তর লিখুন...',
+    adminsOnlyChat: 'এই গ্রুপে শুধুমাত্র অ্যাডমিনরা বার্তা পাঠাতে পারবেন।',
+    chatNotificationsTitle: 'পুশ ও ফ্লোটিং চ্যাট অ্যালার্ট',
+    chatNotificationsDesc: 'জরুরি গ্রুপ মেসেজ ও নোটিশ মিস না করতে অ্যালার্ট চালু রাখুন।',
+    enableNotificationsBtn: 'অ্যালার্ট চালু করুন',
+    notificationsEnabledBadge: 'চালু',
+    notificationsBlockedBadge: 'বন্ধ',
+    androidOverlaySettingsBtn: 'অ্যান্ড্রয়েড ওভারলে সেটিংস',
+    androidNotificationSettingsBtn: 'অ্যান্ড্রয়েড নোটিফিকেশন সেটিংস',
+    permissionsUpdatedToast: 'নোটিফিকেশন সেটিংস আপডেট হয়েছে।',
+
+    // WhatsApp Direct Admin Support
+    helpChatAdmin: 'সাহায্য / অ্যাডমিনের সাথে চ্যাট',
+    helpChatAdminSubtitle: 'সরাসরি WhatsApp-এ Brotherhood\'S অ্যাডমিনকে মেসেজ করুন',
+    supportWhatsappLabel: 'সাপোর্ট WhatsApp নম্বর',
+    supportWhatsappPlaceholder: 'যেমন: 8801904031478 (খালি রাখলে সংগঠনের নম্বর)',
   },
 } as const;
 

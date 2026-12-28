@@ -12,6 +12,7 @@ import { ThemeProvider } from './context/ThemeContext';
 import { ToastProvider } from './context/ToastContext';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { LiveNoticeTicker } from './components/LiveNoticeTicker';
+import { FloatingChatBubble } from './components/FloatingChatBubble';
 import { NoticeDetailModal } from './components/NoticeDetailModal';
 import { OfflineBanner } from './components/PWAInstallButton';
 import { UpdateModal } from './components/UpdateModal';
@@ -293,6 +294,8 @@ function AppShell() {
           onSelectNotice={setTickerNotice}
           onActiveChange={setHasActiveTicker}
         />
+
+        <FloatingChatBubble currentRoute={route} navigate={navigate} />
 
         {!hideBottomNav && (
           <nav

@@ -106,6 +106,7 @@ service cloud.firestore {
         && isOptStr(data, 'address', 300)
         && isOptStr(data, 'addressBn', 300)
         && isOptStr(data, 'phone', 40)
+        && isOptStr(data, 'supportWhatsapp', 40)
         && isOptStr(data, 'email', 200)
         && isOptStr(data, 'facebookUrl', 300)
         && isOptStr(data, 'missionEn', 2500)

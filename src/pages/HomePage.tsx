@@ -33,6 +33,7 @@ import { useTheme } from '../context/ThemeContext';
 import { EmptyState } from '../components/EmptyState';
 import { LocationWeatherCard } from '../components/LocationWeatherCard';
 import { PWAInstallButton } from '../components/PWAInstallButton';
+import { WhatsAppHelpButton } from '../components/WhatsAppHelpButton';
 import { CardSkeleton } from '../components/Skeletons';
 import { NoticeDetailModal, getNoticeCategoryBadge } from '../components/NoticeDetailModal';
 import type {
@@ -457,6 +458,13 @@ export function HomePage({ navigate }: { navigate: (r: AppRoute) => void }) {
             </div>
           )}
         </section>
+
+        {(!firebaseUser || !isActiveMember) && (
+          <WhatsAppHelpButton
+            variant="card"
+            whatsappNumber={orgSettings?.supportWhatsapp || orgSettings?.phone}
+          />
+        )}
       </div>
 
       <NoticeDetailModal notice={selectedNotice} onClose={() => setSelectedNotice(null)} />
