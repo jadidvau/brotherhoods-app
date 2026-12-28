@@ -124,6 +124,32 @@ export interface PaymentMethodsSettings {
   updatedBy?: string;
 }
 
+export interface InstallmentMonthRule {
+  active: boolean;
+  amount: number;
+  dueDate?: string | null;
+  note?: string | null;
+}
+
+export interface InstallmentSchedule {
+  id?: string;
+  year: number;
+  allowAdvancePayment?: boolean;
+  months: Record<string, InstallmentMonthRule>;
+  updatedAt?: unknown;
+  updatedBy?: string;
+}
+
+export interface MemberInstallmentOverride {
+  id?: string;
+  uid: string;
+  year: number;
+  months: Record<string, number | null>;
+  note?: string | null;
+  updatedAt?: unknown;
+  updatedBy?: string;
+}
+
 export interface InstallmentRecord {
   id?: string;
   uid: string;
@@ -145,6 +171,7 @@ export interface PaymentSubmission {
   memberName?: string;
   year: number;
   months: number[];
+  monthAmounts?: Record<string, number>;
   ratePerMonth?: number;
   subtotal: number;
   charge: number;
@@ -206,6 +233,9 @@ export interface NoticeItem {
   bodyBn?: string;
   category: 'urgent' | 'meeting' | 'event' | 'general';
   attachmentUrl?: string | null;
+  showInTicker?: boolean;
+  tickerText?: string | null;
+  tickerExpiresAt?: string | null;
   createdBy?: string;
   createdByName?: string;
   createdAt?: unknown;

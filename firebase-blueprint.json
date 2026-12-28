@@ -100,6 +100,29 @@
       },
       "required": ["uid", "year", "months", "totalPayable", "method", "status"]
     },
+    "InstallmentSchedule": {
+      "title": "InstallmentSchedule",
+      "description": "Admin custom-set monthly billing schedule per year.",
+      "type": "object",
+      "properties": {
+        "year": { "type": "number" },
+        "allowAdvancePayment": { "type": "boolean" },
+        "months": { "type": "object" }
+      },
+      "required": ["year", "months"]
+    },
+    "MemberInstallmentOverride": {
+      "title": "MemberInstallmentOverride",
+      "description": "Optional per-member custom monthly installment amount override.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "year": { "type": "number" },
+        "months": { "type": "object" },
+        "note": { "type": "string", "maxLength": 500 }
+      },
+      "required": ["uid", "year", "months"]
+    },
     "Installment": {
       "title": "Installment",
       "description": "Per-member per-month installment status record.",
@@ -139,12 +162,15 @@
     },
     "Notice": {
       "title": "Notice",
-      "description": "Official organization notice.",
+      "description": "Official organization notice with optional live scrolling ticker settings.",
       "type": "object",
       "properties": {
-        "title": { "type": "string", "maxLength": 200 },
-        "body": { "type": "string", "maxLength": 4000 },
-        "category": { "type": "string", "enum": ["urgent", "meeting", "event", "general"] }
+        "title": { "type": "string", "maxLength": 240 },
+        "body": { "type": "string", "maxLength": 6000 },
+        "category": { "type": "string", "enum": ["urgent", "meeting", "event", "general"] },
+        "showInTicker": { "type": "boolean" },
+        "tickerText": { "type": "string", "maxLength": 240 },
+        "tickerExpiresAt": { "type": "string", "maxLength": 64 }
       },
       "required": ["title", "body", "category"]
     },
@@ -238,6 +264,8 @@
     "/admins/{uid}": { "schema": "AdminRecord", "description": "Admin role lookup records." },
     "/users/{uid}": { "schema": { "$ref": "#/entities/UserProfile" }, "description": "Private member profiles." },
     "/public_members/{uid}": { "schema": { "$ref": "#/entities/PublicMember" }, "description": "Non-PII public member/committee/donor cards." },
+    "/installment_schedules/{year}": { "schema": { "$ref": "#/entities/InstallmentSchedule" }, "description": "Admin-published monthly installment schedules per year." },
+    "/installment_schedules/{year}/overrides/{uid}": { "schema": { "$ref": "#/entities/MemberInstallmentOverride" }, "description": "Per-member custom installment overrides." },
     "/installments/{installmentKey}": { "schema": { "$ref": "#/entities/Installment" }, "description": "Member monthly installment grid records." },
     "/payments/{paymentId}": { "schema": { "$ref": "#/entities/Payment" }, "description": "Submitted TrxID payments awaiting verification." },
     "/receipts/{receiptId}": { "schema": { "$ref": "#/entities/Receipt" }, "description": "Issued sequential PDF receipts." },

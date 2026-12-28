@@ -39,7 +39,10 @@ import { useLanguage } from '../context/LanguageContext';
 import { useToast } from '../context/ToastContext';
 import { Avatar } from '../components/Avatar';
 import { EmptyState } from '../components/EmptyState';
+import { NoticeDetailModal, getNoticeCategoryBadge } from '../components/NoticeDetailModal';
+import { CardSkeleton } from '../components/Skeletons';
 import { downloadReceiptPdf } from '../services/pdfService';
+import { formatFriendlyError } from '../utils/firestoreErrors';
 import type {
   AppRoute,
   BloodGroup,
@@ -64,19 +67,27 @@ import {
 export function NoticesPage({ navigate }: { navigate: (r: AppRoute) => void }) {
   const { lang, t } = useLanguage();
   const [notices, setNotices] = useState<NoticeItem[]>([]);
+  const [loading, setLoading] = useState(Boolean(db));
   const [filter, setFilter] = useState<'all' | 'urgent' | 'meeting' | 'event'>('all');
   const [selected, setSelected] = useState<NoticeItem | null>(null);
 
   useEffect(() => {
-    if (!db) return;
+    if (!db) {
+      setLoading(false);
+      return;
+    }
     return onSnapshot(
       query(collection(db, 'notices'), orderBy('createdAt', 'desc'), limit(50)),
-      (snap) => setNotices(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<NoticeItem, 'id'>) }))),
-      () => {}
+      (snap) => {
+        setNotices(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<NoticeItem, 'id'>) })));
+        setLoading(false);
+      },
+      () => setLoading(false)
     );
   }, []);
 
   const filtered = filter === 'all' ? notices : notices.filter((n) => n.category === filter);
+  const now = Date.now();
 
   return (
     <div className="p-4 pb-8 space-y-4 animate-fade-up">
@@ -105,63 +116,47 @@ export function NoticesPage({ navigate }: { navigate: (r: AppRoute) => void }) {
         ))}
       </div>
 
-      {filtered.length === 0 ? (
+      {loading ? (
+        <CardSkeleton rows={3} />
+      ) : filtered.length === 0 ? (
         <EmptyState icon={Bell} title={t('noNoticesYet')} />
       ) : (
         <div className="space-y-3">
-          {filtered.map((n) => (
-            <button
-              key={n.id}
-              onClick={() => setSelected(n)}
-              className="w-full text-left rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-4 space-y-1.5"
-            >
-              <div className="text-[11px] font-medium text-emerald-700 dark:text-emerald-400">
-                {t(n.category)} · {formatDate(n.createdAt, lang)}
-              </div>
-              <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                {lang === 'bn' ? n.titleBn || n.title : n.title}
-              </h3>
-              <p className="text-xs text-slate-600 dark:text-slate-400 line-clamp-2">
-                {lang === 'bn' ? n.bodyBn || n.body : n.body}
-              </p>
-            </button>
-          ))}
+          {filtered.map((n) => {
+            const isLive = Boolean(
+              n.showInTicker && n.tickerExpiresAt && new Date(n.tickerExpiresAt).getTime() > now
+            );
+            return (
+              <button
+                key={n.id}
+                onClick={() => setSelected(n)}
+                className="w-full text-left rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-4 space-y-1.5 hover:border-emerald-600/40 transition-colors active:scale-[0.99]"
+              >
+                <div className="flex flex-wrap items-center gap-2 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                  <span className={`inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-extrabold uppercase tracking-wide ${getNoticeCategoryBadge(n.category)}`}>
+                    {t(n.category)}
+                  </span>
+                  {isLive && (
+                    <span className="inline-flex items-center gap-1 text-[10px] font-bold text-rose-600 dark:text-rose-400">
+                      <span className="w-1.5 h-1.5 rounded-full bg-rose-600 animate-pulse" />
+                      {t('liveLabel')}
+                    </span>
+                  )}
+                  <span>{formatDate(n.createdAt, lang)}</span>
+                </div>
+                <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                  {lang === 'bn' ? n.titleBn || n.title : n.title}
+                </h3>
+                <p className="text-xs text-slate-600 dark:text-slate-400 line-clamp-2">
+                  {lang === 'bn' ? n.bodyBn || n.body : n.body}
+                </p>
+              </button>
+            );
+          })}
         </div>
       )}
 
-      {selected && (
-        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-sm p-4">
-          <div className="w-full max-w-[440px] max-h-[85dvh] overflow-y-auto rounded-3xl bg-white dark:bg-slate-900 p-6 space-y-4 animate-sheet-up">
-            <div className="flex items-start justify-between gap-2">
-              <div>
-                <div className="text-[11px] font-medium text-emerald-700 dark:text-emerald-400">
-                  {t(selected.category)} · {formatDate(selected.createdAt, lang)}
-                </div>
-                <h2 className="text-base font-bold text-slate-900 dark:text-slate-100 mt-1">
-                  {lang === 'bn' ? selected.titleBn || selected.title : selected.title}
-                </h2>
-              </div>
-              <button onClick={() => setSelected(null)} className="p-1.5 rounded-lg">
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <p className="text-sm text-slate-700 dark:text-slate-300 whitespace-pre-line leading-relaxed">
-              {lang === 'bn' ? selected.bodyBn || selected.body : selected.body}
-            </p>
-            {selected.attachmentUrl && isValidSafeUrl(selected.attachmentUrl) && (
-              <a
-                href={selected.attachmentUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-2 min-h-[42px] px-4 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 text-xs font-semibold"
-              >
-                <Download className="w-4 h-4" />
-                {t('download')}
-              </a>
-            )}
-          </div>
-        </div>
-      )}
+      <NoticeDetailModal notice={selected} onClose={() => setSelected(null)} />
     </div>
   );
 }
@@ -171,14 +166,21 @@ export function EventsPage({ navigate }: { navigate: (r: AppRoute) => void }) {
   const { lang, t } = useLanguage();
   const { showToast } = useToast();
   const [events, setEvents] = useState<EventItem[]>([]);
+  const [loading, setLoading] = useState(Boolean(db));
   const [tab, setTab] = useState<'upcoming' | 'past'>('upcoming');
 
   useEffect(() => {
-    if (!db) return;
+    if (!db) {
+      setLoading(false);
+      return;
+    }
     return onSnapshot(
       query(collection(db, 'events'), orderBy('date', 'desc'), limit(50)),
-      (snap) => setEvents(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<EventItem, 'id'>) }))),
-      () => {}
+      (snap) => {
+        setEvents(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<EventItem, 'id'>) })));
+        setLoading(false);
+      },
+      () => setLoading(false)
     );
   }, []);
 
@@ -206,7 +208,7 @@ export function EventsPage({ navigate }: { navigate: (r: AppRoute) => void }) {
       }
       showToast('RSVP updated.', 'success');
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'RSVP failed.', 'error');
+      showToast(formatFriendlyError(err, lang, 'RSVP failed.'), 'error');
     }
   };
 
@@ -237,7 +239,9 @@ export function EventsPage({ navigate }: { navigate: (r: AppRoute) => void }) {
         ))}
       </div>
 
-      {filtered.length === 0 ? (
+      {loading ? (
+        <CardSkeleton rows={3} />
+      ) : filtered.length === 0 ? (
         <EmptyState icon={Calendar} title={t('noEventsYet')} />
       ) : (
         <div className="space-y-3">
@@ -287,6 +291,7 @@ export function BloodPage({ navigate }: { navigate: (r: AppRoute) => void }) {
 
   const [donors, setDonors] = useState<PublicMember[]>([]);
   const [requests, setRequests] = useState<BloodRequestItem[]>([]);
+  const [loading, setLoading] = useState(Boolean(db));
   const [groupFilter, setGroupFilter] = useState<string>('all');
   const [search, setSearch] = useState('');
   const [showReqModal, setShowReqModal] = useState(false);
@@ -300,11 +305,17 @@ export function BloodPage({ navigate }: { navigate: (r: AppRoute) => void }) {
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
-    if (!db) return;
+    if (!db) {
+      setLoading(false);
+      return;
+    }
     const unsubD = onSnapshot(
       query(collection(db, 'public_members'), where('bloodAvailable', '==', true), limit(100)),
-      (snap) => setDonors(snap.docs.map((d) => d.data() as PublicMember)),
-      () => {}
+      (snap) => {
+        setDonors(snap.docs.map((d) => d.data() as PublicMember));
+        setLoading(false);
+      },
+      () => setLoading(false)
     );
     const unsubR = onSnapshot(
       query(collection(db, 'blood_requests'), orderBy('createdAt', 'desc'), limit(30)),
@@ -355,7 +366,7 @@ export function BloodPage({ navigate }: { navigate: (r: AppRoute) => void }) {
       setArea('');
       setContactPhone('');
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Failed to post request.', 'error');
+      showToast(formatFriendlyError(err, lang, 'Failed to post request.'), 'error');
     } finally {
       setSaving(false);
     }
@@ -434,7 +445,9 @@ export function BloodPage({ navigate }: { navigate: (r: AppRoute) => void }) {
         </div>
       </div>
 
-      {filteredDonors.length === 0 ? (
+      {loading ? (
+        <CardSkeleton rows={3} />
+      ) : filteredDonors.length === 0 ? (
         <EmptyState icon={Droplets} title={t('noDonorsYet')} />
       ) : (
         <div className="space-y-2.5">
@@ -467,7 +480,7 @@ export function BloodPage({ navigate }: { navigate: (r: AppRoute) => void }) {
 
       {showReqModal && (
         <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-sm">
-          <form onSubmit={submitRequest} className="w-full max-w-[460px] rounded-t-3xl sm:rounded-3xl bg-white dark:bg-slate-900 p-5 space-y-3 animate-sheet-up">
+          <form onSubmit={submitRequest} className="w-full max-w-[460px] rounded-t-3xl sm:rounded-3xl bg-white dark:bg-slate-900 p-5 space-y-3 animate-sheet-up pb-safe max-h-[90dvh] overflow-y-auto">
             <div className="flex items-center justify-between">
               <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">{t('requestBlood')}</h2>
               <button type="button" onClick={() => setShowReqModal(false)} className="p-2"><X className="w-4 h-4" /></button>
@@ -500,15 +513,22 @@ export function MembersPage({ navigate }: { navigate: (r: AppRoute) => void }) {
   const { firebaseUser, isActiveMember } = useAuth();
   const { lang, t } = useLanguage();
   const [members, setMembers] = useState<PublicMember[]>([]);
+  const [loading, setLoading] = useState(Boolean(db && isActiveMember));
   const [filter, setFilter] = useState<'all' | 'active' | 'inactive'>('all');
   const [search, setSearch] = useState('');
 
   useEffect(() => {
-    if (!db || !isActiveMember) return;
+    if (!db || !isActiveMember) {
+      setLoading(false);
+      return;
+    }
     return onSnapshot(
       query(collection(db, 'public_members'), limit(200)),
-      (snap) => setMembers(snap.docs.map((d) => d.data() as PublicMember)),
-      () => {}
+      (snap) => {
+        setMembers(snap.docs.map((d) => d.data() as PublicMember));
+        setLoading(false);
+      },
+      () => setLoading(false)
     );
   }, [isActiveMember]);
 
@@ -561,7 +581,9 @@ export function MembersPage({ navigate }: { navigate: (r: AppRoute) => void }) {
         ))}
       </div>
 
-      {filtered.length === 0 ? (
+      {loading ? (
+        <CardSkeleton rows={4} />
+      ) : filtered.length === 0 ? (
         <EmptyState icon={Users} title={t('noMembersYet')} />
       ) : (
         <div className="space-y-2.5">
@@ -588,15 +610,22 @@ export function MembersPage({ navigate }: { navigate: (r: AppRoute) => void }) {
 export function GalleryPage({ navigate }: { navigate: (r: AppRoute) => void }) {
   const { lang, t } = useLanguage();
   const [items, setItems] = useState<GalleryItem[]>([]);
+  const [loading, setLoading] = useState(Boolean(db));
   const [cat, setCat] = useState('all');
   const [lightbox, setLightbox] = useState<GalleryItem | null>(null);
 
   useEffect(() => {
-    if (!db) return;
+    if (!db) {
+      setLoading(false);
+      return;
+    }
     return onSnapshot(
       query(collection(db, 'gallery'), orderBy('createdAt', 'desc'), limit(60)),
-      (snap) => setItems(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<GalleryItem, 'id'>) }))),
-      () => {}
+      (snap) => {
+        setItems(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<GalleryItem, 'id'>) })));
+        setLoading(false);
+      },
+      () => setLoading(false)
     );
   }, []);
 
@@ -624,7 +653,9 @@ export function GalleryPage({ navigate }: { navigate: (r: AppRoute) => void }) {
         </div>
       )}
 
-      {filtered.length === 0 ? (
+      {loading ? (
+        <CardSkeleton rows={2} />
+      ) : filtered.length === 0 ? (
         <EmptyState icon={ImageIcon} title={t('noGalleryYet')} />
       ) : (
         <div className="grid grid-cols-2 gap-2.5">
@@ -642,12 +673,12 @@ export function GalleryPage({ navigate }: { navigate: (r: AppRoute) => void }) {
       )}
 
       {lightbox && (
-        <div className="fixed inset-0 z-[80] bg-black/95 flex flex-col items-center justify-center p-4" onClick={() => setLightbox(null)}>
-          <button onClick={() => setLightbox(null)} className="absolute top-4 right-4 w-10 h-10 rounded-full bg-white/15 text-white flex items-center justify-center">
+        <div className="fixed inset-0 z-[80] bg-black/95 flex flex-col items-center justify-center p-4 pt-safe pb-safe" onClick={() => setLightbox(null)}>
+          <button onClick={() => setLightbox(null)} className="absolute top-4 right-4 mt-safe w-10 h-10 rounded-full bg-white/15 text-white flex items-center justify-center">
             <X className="w-5 h-5" />
           </button>
           <img src={lightbox.imageUrl} alt={lightbox.title} referrerPolicy="no-referrer" className="max-h-[78dvh] max-w-full rounded-2xl object-contain" />
-          <p className="mt-3 text-sm font-medium text-white">{lang === 'bn' ? lightbox.titleBn || lightbox.title : lightbox.title}</p>
+          <p className="mt-3 text-sm font-medium text-white text-center">{lang === 'bn' ? lightbox.titleBn || lightbox.title : lightbox.title}</p>
         </div>
       )}
     </div>
@@ -657,11 +688,19 @@ export function GalleryPage({ navigate }: { navigate: (r: AppRoute) => void }) {
 export function DirectoryPage({ navigate }: { navigate: (r: AppRoute) => void }) {
   const { lang, t } = useLanguage();
   const [contacts, setContacts] = useState<DirectoryContact[]>([]);
+  const [loading, setLoading] = useState(Boolean(db));
   useEffect(() => {
-    if (!db) return;
-    return onSnapshot(query(collection(db, 'directory'), limit(100)), (s) =>
-      setContacts(s.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<DirectoryContact, 'id'>) }))),
-      () => {}
+    if (!db) {
+      setLoading(false);
+      return;
+    }
+    return onSnapshot(
+      query(collection(db, 'directory'), limit(100)),
+      (s) => {
+        setContacts(s.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<DirectoryContact, 'id'>) })));
+        setLoading(false);
+      },
+      () => setLoading(false)
     );
   }, []);
 
@@ -675,7 +714,9 @@ export function DirectoryPage({ navigate }: { navigate: (r: AppRoute) => void })
         <h1 className="text-base font-bold text-slate-900 dark:text-slate-100">{t('directory')}</h1>
         <div className="w-12" />
       </div>
-      {contacts.length === 0 ? (
+      {loading ? (
+        <CardSkeleton rows={3} />
+      ) : contacts.length === 0 ? (
         <EmptyState icon={Phone} title={t('noDirectoryYet')} />
       ) : (
         <div className="space-y-2.5">
@@ -705,13 +746,20 @@ export function MeetingsPage({ navigate }: { navigate: (r: AppRoute) => void }) 
   const { isActiveMember } = useAuth();
   const { lang, t } = useLanguage();
   const [meetings, setMeetings] = useState<MeetingItem[]>([]);
+  const [loading, setLoading] = useState(Boolean(db && isActiveMember));
 
   useEffect(() => {
-    if (!db || !isActiveMember) return;
+    if (!db || !isActiveMember) {
+      setLoading(false);
+      return;
+    }
     return onSnapshot(
       query(collection(db, 'meetings'), orderBy('date', 'desc'), limit(50)),
-      (s) => setMeetings(s.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<MeetingItem, 'id'>) }))),
-      () => {}
+      (s) => {
+        setMeetings(s.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<MeetingItem, 'id'>) })));
+        setLoading(false);
+      },
+      () => setLoading(false)
     );
   }, [isActiveMember]);
 
@@ -727,6 +775,8 @@ export function MeetingsPage({ navigate }: { navigate: (r: AppRoute) => void }) 
       </div>
       {!isActiveMember ? (
         <EmptyState icon={Lock} title={t('activeRequiredTitle')} description={t('activeRequiredBody')} />
+      ) : loading ? (
+        <CardSkeleton rows={3} />
       ) : meetings.length === 0 ? (
         <EmptyState icon={Calendar} title={t('noMeetingsYet')} />
       ) : (
@@ -756,16 +806,33 @@ export function MeetingsPage({ navigate }: { navigate: (r: AppRoute) => void }) 
 export function ReceiptsPage({ navigate }: { navigate: (r: AppRoute) => void }) {
   const { firebaseUser, orgSettings } = useAuth();
   const { lang, t } = useLanguage();
+  const { showToast } = useToast();
   const [receipts, setReceipts] = useState<ReceiptRecord[]>([]);
+  const [loading, setLoading] = useState(Boolean(db && firebaseUser?.uid));
 
   useEffect(() => {
-    if (!db || !firebaseUser?.uid) return;
+    if (!db || !firebaseUser?.uid) {
+      setLoading(false);
+      return;
+    }
     return onSnapshot(
       query(collection(db, 'receipts'), where('uid', '==', firebaseUser.uid), limit(100)),
-      (snap) => setReceipts(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ReceiptRecord, 'id'>) }))),
-      () => {}
+      (snap) => {
+        setReceipts(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ReceiptRecord, 'id'>) })));
+        setLoading(false);
+      },
+      () => setLoading(false)
     );
   }, [firebaseUser?.uid]);
+
+  const handleDownload = (rc: ReceiptRecord) => {
+    try {
+      downloadReceiptPdf(rc, orgSettings);
+      showToast(lang === 'bn' ? 'রসিদ ডাউনলোড হচ্ছে...' : 'Downloading receipt PDF...', 'success');
+    } catch (err) {
+      showToast(formatFriendlyError(err, lang, 'Could not download receipt PDF.'), 'error');
+    }
+  };
 
   return (
     <div className="p-4 pb-8 space-y-4 animate-fade-up">
@@ -777,14 +844,16 @@ export function ReceiptsPage({ navigate }: { navigate: (r: AppRoute) => void }) 
         <h1 className="text-base font-bold text-slate-900 dark:text-slate-100">{t('receipts')}</h1>
         <div className="w-12" />
       </div>
-      {receipts.length === 0 ? (
+      {loading ? (
+        <CardSkeleton rows={3} />
+      ) : receipts.length === 0 ? (
         <EmptyState icon={Receipt} title={t('noReceiptsYet')} />
       ) : (
         <div className="space-y-3">
           {receipts.map((rc) => (
             <div key={rc.id} className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 flex items-center justify-between gap-3">
               <div className="space-y-0.5 min-w-0">
-                <div className="text-sm font-bold font-mono-data text-emerald-800 dark:text-emerald-300">
+                <div className="text-sm font-bold font-mono-data text-emerald-800 dark:text-emerald-300 truncate">
                   {rc.receiptNumber}
                 </div>
                 <div className="text-xs text-slate-600 dark:text-slate-400 tabular-nums">
@@ -793,7 +862,7 @@ export function ReceiptsPage({ navigate }: { navigate: (r: AppRoute) => void }) 
                 <div className="text-[11px] text-slate-500">{formatDate(rc.issuedAt, lang)}</div>
               </div>
               <button
-                onClick={() => downloadReceiptPdf(rc, orgSettings)}
+                onClick={() => handleDownload(rc)}
                 className="min-h-[40px] px-3.5 rounded-xl bg-emerald-800 text-white text-xs font-semibold flex items-center gap-1.5 shrink-0"
               >
                 <Download className="w-3.5 h-3.5" />
@@ -810,10 +879,15 @@ export function ReceiptsPage({ navigate }: { navigate: (r: AppRoute) => void }) 
 export function NotificationsPage({ navigate }: { navigate: (r: AppRoute) => void }) {
   const { firebaseUser } = useAuth();
   const { lang, t } = useLanguage();
+  const { showToast } = useToast();
   const [items, setItems] = useState<NotificationItem[]>([]);
+  const [loading, setLoading] = useState(Boolean(db));
 
   useEffect(() => {
-    if (!db) return;
+    if (!db) {
+      setLoading(false);
+      return;
+    }
     const firestore = db;
     const load = async () => {
       try {
@@ -831,6 +905,8 @@ export function NotificationsPage({ navigate }: { navigate: (r: AppRoute) => voi
         setItems(results);
       } catch {
         setItems([]);
+      } finally {
+        setLoading(false);
       }
     };
     void load();
@@ -838,13 +914,17 @@ export function NotificationsPage({ navigate }: { navigate: (r: AppRoute) => voi
 
   const markAllRead = async () => {
     if (!db || !firebaseUser?.uid) return;
-    const firestore = db;
-    const batch = writeBatch(firestore);
-    items
-      .filter((i) => i.id && i.targetUid === firebaseUser.uid && !i.read)
-      .forEach((i) => batch.update(doc(firestore, 'notifications', i.id!), { read: true }));
-    await batch.commit();
-    setItems((prev) => prev.map((i) => (i.targetUid === firebaseUser.uid ? { ...i, read: true } : i)));
+    try {
+      const firestore = db;
+      const batch = writeBatch(firestore);
+      items
+        .filter((i) => i.id && i.targetUid === firebaseUser.uid && !i.read)
+        .forEach((i) => batch.update(doc(firestore, 'notifications', i.id!), { read: true }));
+      await batch.commit();
+      setItems((prev) => prev.map((i) => (i.targetUid === firebaseUser.uid ? { ...i, read: true } : i)));
+    } catch (err) {
+      showToast(formatFriendlyError(err, lang), 'error');
+    }
   };
 
   return (
@@ -856,7 +936,7 @@ export function NotificationsPage({ navigate }: { navigate: (r: AppRoute) => voi
         </button>
         <h1 className="text-base font-bold text-slate-900 dark:text-slate-100">{t('notifications')}</h1>
         {firebaseUser && items.some((i) => !i.read && i.targetUid === firebaseUser.uid) ? (
-          <button onClick={() => void markAllRead()} className="text-xs font-semibold text-emerald-700 dark:text-emerald-400 flex items-center gap-1">
+          <button onClick={() => void markAllRead()} className="text-xs font-semibold text-emerald-700 dark:text-emerald-400 flex items-center gap-1 shrink-0">
             <CheckCheck className="w-4 h-4" />
             {t('markAllRead')}
           </button>
@@ -865,7 +945,9 @@ export function NotificationsPage({ navigate }: { navigate: (r: AppRoute) => voi
         )}
       </div>
 
-      {items.length === 0 ? (
+      {loading ? (
+        <CardSkeleton rows={3} />
+      ) : items.length === 0 ? (
         <EmptyState icon={Bell} title={t('noNotificationsYet')} />
       ) : (
         <div className="space-y-2.5">

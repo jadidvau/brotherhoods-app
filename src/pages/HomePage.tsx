@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Bell,
   Calendar,
@@ -15,7 +15,16 @@ import {
   Vote,
   Wallet,
 } from 'lucide-react';
-import { collection, getDocs, limit, orderBy, query } from 'firebase/firestore';
+import {
+  collection,
+  doc,
+  getDocs,
+  limit,
+  onSnapshot,
+  orderBy,
+  query,
+  where,
+} from 'firebase/firestore';
 import { db } from '../config/firebase';
 import { DEFAULT_BRAND_NAME, DEFAULT_LOGO_URL } from '../config/appVersion';
 import { useAuth } from '../context/AuthContext';
@@ -24,8 +33,18 @@ import { useTheme } from '../context/ThemeContext';
 import { EmptyState } from '../components/EmptyState';
 import { LocationWeatherCard } from '../components/LocationWeatherCard';
 import { PWAInstallButton } from '../components/PWAInstallButton';
-import type { AppRoute, EventItem, NoticeItem } from '../types';
-import { formatDate } from '../utils/format';
+import { CardSkeleton } from '../components/Skeletons';
+import { NoticeDetailModal, getNoticeCategoryBadge } from '../components/NoticeDetailModal';
+import type {
+  AppRoute,
+  EventItem,
+  InstallmentRecord,
+  InstallmentSchedule,
+  MemberInstallmentOverride,
+  NoticeItem,
+} from '../types';
+import { formatCurrency, formatDate, toLocalDigits } from '../utils/format';
+import { computeMemberInstallmentSummary } from '../utils/installmentUtils';
 
 export function HomePage({ navigate }: { navigate: (r: AppRoute) => void }) {
   const {
@@ -43,6 +62,13 @@ export function HomePage({ navigate }: { navigate: (r: AppRoute) => void }) {
   const [notices, setNotices] = useState<NoticeItem[]>([]);
   const [events, setEvents] = useState<EventItem[]>([]);
   const [loading, setLoading] = useState(true);
+  const [selectedNotice, setSelectedNotice] = useState<NoticeItem | null>(null);
+
+  // Member real-time due card state (strictly from published schedule + override + paid records)
+  const currentYear = new Date().getFullYear();
+  const [schedule, setSchedule] = useState<InstallmentSchedule | null>(null);
+  const [override, setOverride] = useState<MemberInstallmentOverride | null>(null);
+  const [instRecords, setInstRecords] = useState<InstallmentRecord[]>([]);
 
   useEffect(() => {
     if (!db) {
@@ -50,23 +76,71 @@ export function HomePage({ navigate }: { navigate: (r: AppRoute) => void }) {
       return;
     }
     const firestore = db;
-    const fetchFeed = async () => {
-      try {
-        const [nSnap, eSnap] = await Promise.all([
-          getDocs(query(collection(firestore, 'notices'), orderBy('createdAt', 'desc'), limit(3))),
-          getDocs(query(collection(firestore, 'events'), orderBy('date', 'desc'), limit(3))),
-        ]);
-        setNotices(nSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<NoticeItem, 'id'>) })));
-        setEvents(eSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<EventItem, 'id'>) })));
-      } catch {
-        // Empty safely when collections aren't created yet
-      } finally {
+    const unsubNotices = onSnapshot(
+      query(collection(firestore, 'notices'), orderBy('createdAt', 'desc'), limit(3)),
+      (snap) => {
+        setNotices(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<NoticeItem, 'id'>) })));
+        setLoading(false);
+      },
+      () => {
         setLoading(false);
       }
+    );
+
+    const fetchEvents = async () => {
+      try {
+        const eSnap = await getDocs(
+          query(collection(firestore, 'events'), orderBy('date', 'desc'), limit(3))
+        );
+        setEvents(eSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<EventItem, 'id'>) })));
+      } catch {
+        setEvents([]);
+      }
     };
-    void fetchFeed();
+    void fetchEvents();
+
+    return () => {
+      unsubNotices();
+    };
   }, []);
 
+  useEffect(() => {
+    if (!db || !firebaseUser?.uid || !isActiveMember) {
+      setSchedule(null);
+      setOverride(null);
+      setInstRecords([]);
+      return;
+    }
+    const firestore = db;
+    const uid = firebaseUser.uid;
+    const unsubSched = onSnapshot(
+      doc(firestore, 'installment_schedules', String(currentYear)),
+      (s) => setSchedule(s.exists() ? ({ id: s.id, ...(s.data() as Omit<InstallmentSchedule, 'id'>) }) : null),
+      () => setSchedule(null)
+    );
+    const unsubOver = onSnapshot(
+      doc(firestore, 'installment_schedules', String(currentYear), 'overrides', uid),
+      (s) => setOverride(s.exists() ? ({ id: s.id, ...(s.data() as Omit<MemberInstallmentOverride, 'id'>) }) : null),
+      () => setOverride(null)
+    );
+    const unsubInst = onSnapshot(
+      query(collection(firestore, 'installments'), where('uid', '==', uid), where('year', '==', currentYear)),
+      (s) => setInstRecords(s.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<InstallmentRecord, 'id'>) }))),
+      () => setInstRecords([])
+    );
+    return () => {
+      unsubSched();
+      unsubOver();
+      unsubInst();
+    };
+  }, [firebaseUser?.uid, isActiveMember, currentYear]);
+
+  const dueSummary = useMemo(
+    () => computeMemberInstallmentSummary({ schedule, override, records: instRecords }),
+    [schedule, override, instRecords]
+  );
+
+  const currency = orgSettings?.currency || '৳';
   const orgName =
     lang === 'bn'
       ? orgSettings?.nameBn || orgSettings?.name || DEFAULT_BRAND_NAME
@@ -145,7 +219,7 @@ export function HomePage({ navigate }: { navigate: (r: AppRoute) => void }) {
               {profile?.fullName || orgName}
             </h1>
             {profile?.memberId && (
-              <p className="text-xs text-amber-200 font-mono-data mt-0.5">
+              <p className="text-xs text-amber-200 font-mono-data mt-0.5 truncate">
                 {profile.memberId} · {lang === 'bn' ? profile.designationBn || profile.designation : profile.designation}
               </p>
             )}
@@ -200,6 +274,49 @@ export function HomePage({ navigate }: { navigate: (r: AppRoute) => void }) {
           </div>
         )}
 
+        {/* Member Installment Due Card (strictly from published schedule — starts at ৳0) */}
+        {firebaseUser && isActiveMember && (
+          <button
+            onClick={() => navigate('installments')}
+            className="w-full text-left rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-4 flex items-center justify-between gap-3 hover:border-emerald-600/40 transition-all active:scale-[0.99] shadow-xs"
+          >
+            <div className="flex items-center gap-3 min-w-0">
+              <div
+                className={`w-11 h-11 rounded-2xl flex items-center justify-center shrink-0 ${
+                  dueSummary.totalDue > 0
+                    ? 'bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-400'
+                    : 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-400'
+                }`}
+              >
+                <Wallet className="w-5 h-5" />
+              </div>
+              <div className="min-w-0">
+                <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                  {t('totalDue')} ({toLocalDigits(currentYear, lang)})
+                </div>
+                <div
+                  className={`text-lg font-bold tabular-nums leading-tight ${
+                    dueSummary.totalDue > 0
+                      ? 'text-rose-700 dark:text-rose-400'
+                      : 'text-slate-900 dark:text-slate-100'
+                  }`}
+                >
+                  {formatCurrency(dueSummary.totalDue, currency, lang)}
+                </div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                  {dueSummary.publishedCount === 0
+                    ? t('notSet')
+                    : `${toLocalDigits(dueSummary.paidCount, lang)} ${t('paidCountLabel')} · ${toLocalDigits(dueSummary.dueCount, lang)} ${t('dueCountLabel')}`}
+                </div>
+              </div>
+            </div>
+            <span className="inline-flex items-center gap-0.5 text-xs font-semibold text-emerald-800 dark:text-emerald-400 shrink-0">
+              {t('viewFees')}
+              <ChevronRight className="w-4 h-4" />
+            </span>
+          </button>
+        )}
+
         {/* Pending approval banner */}
         {firebaseUser && profile?.status === 'pending' && !isAdmin && (
           <div className="rounded-2xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 p-4 flex items-start gap-3">
@@ -234,7 +351,7 @@ export function HomePage({ navigate }: { navigate: (r: AppRoute) => void }) {
                 <button
                   key={item.route}
                   onClick={() => navigate(locked && !firebaseUser ? 'login' : item.route)}
-                  className="flex flex-col items-center gap-2 p-3 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 hover:border-emerald-600/50 transition-all active:scale-[0.97] min-h-[82px] justify-center"
+                  className="flex flex-col items-center gap-2 p-2.5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 hover:border-emerald-600/50 transition-all active:scale-[0.97] min-h-[82px] justify-center"
                 >
                   <div className="w-10 h-10 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 flex items-center justify-center">
                     <Icon className="w-5 h-5 text-emerald-800 dark:text-emerald-400" />
@@ -263,21 +380,25 @@ export function HomePage({ navigate }: { navigate: (r: AppRoute) => void }) {
             </button>
           </div>
 
-          {!loading && notices.length === 0 ? (
-            <EmptyState
-              icon={Bell}
-              title={t('noNoticesYet')}
-            />
+          {loading ? (
+            <CardSkeleton rows={2} />
+          ) : notices.length === 0 ? (
+            <EmptyState icon={Bell} title={t('noNoticesYet')} />
           ) : (
             <div className="space-y-2.5">
               {notices.map((notice) => (
                 <button
                   key={notice.id}
-                  onClick={() => navigate('notices')}
-                  className="w-full text-left rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-4 hover:border-emerald-600/40 transition-colors"
+                  onClick={() => setSelectedNotice(notice)}
+                  className="w-full text-left rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-4 hover:border-emerald-600/40 transition-all active:scale-[0.99]"
                 >
-                  <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
-                    {t(notice.category)} · {formatDate(notice.createdAt, lang)}
+                  <div className="flex items-center gap-2 mb-1.5 flex-wrap">
+                    <span className={`px-1.5 py-0.5 rounded text-[9px] font-bold uppercase ${getNoticeCategoryBadge(notice.category)}`}>
+                      {t(notice.category)}
+                    </span>
+                    <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                      {formatDate(notice.createdAt, lang)}
+                    </span>
                   </div>
                   <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100 line-clamp-1">
                     {lang === 'bn' ? notice.titleBn || notice.title : notice.title}
@@ -305,7 +426,9 @@ export function HomePage({ navigate }: { navigate: (r: AppRoute) => void }) {
               <ChevronRight className="w-3.5 h-3.5" />
             </button>
           </div>
-          {!loading && events.length === 0 ? (
+          {loading ? (
+            <CardSkeleton rows={1} />
+          ) : events.length === 0 ? (
             <EmptyState icon={Calendar} title={t('noEventsYet')} />
           ) : (
             <div className="space-y-2.5">
@@ -313,7 +436,7 @@ export function HomePage({ navigate }: { navigate: (r: AppRoute) => void }) {
                 <button
                   key={ev.id}
                   onClick={() => navigate('events')}
-                  className="w-full text-left rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-4 flex items-center justify-between gap-3"
+                  className="w-full text-left rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-4 flex items-center justify-between gap-3 hover:border-emerald-600/40 transition-colors"
                 >
                   <div className="min-w-0">
                     <div className="text-[11px] font-medium text-emerald-700 dark:text-emerald-400">
@@ -335,6 +458,8 @@ export function HomePage({ navigate }: { navigate: (r: AppRoute) => void }) {
           )}
         </section>
       </div>
+
+      <NoticeDetailModal notice={selectedNotice} onClose={() => setSelectedNotice(null)} />
     </div>
   );
 }

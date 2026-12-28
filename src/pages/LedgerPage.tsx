@@ -30,6 +30,7 @@ import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import { useToast } from '../context/ToastContext';
 import { EmptyState } from '../components/EmptyState';
+import { CardSkeleton } from '../components/Skeletons';
 import { safeFileName, uploadFileToStorage } from '../services/storageService';
 import type { AppRoute, LedgerEntry } from '../types';
 import {
@@ -37,6 +38,7 @@ import {
   LEDGER_CATEGORIES,
   LEDGER_CATEGORIES_BN,
 } from '../utils/format';
+import { formatFriendlyError } from '../utils/firestoreErrors';
 
 export function LedgerPage({ navigate }: { navigate: (r: AppRoute) => void }) {
   const { firebaseUser, isAdmin, isActiveMember, orgSettings } = useAuth();
@@ -44,6 +46,7 @@ export function LedgerPage({ navigate }: { navigate: (r: AppRoute) => void }) {
   const { showToast } = useToast();
 
   const [entries, setEntries] = useState<LedgerEntry[]>([]);
+  const [loading, setLoading] = useState(true);
   const [filter, setFilter] = useState<'all' | 'income' | 'expense'>('all');
   const [showAdd, setShowAdd] = useState(false);
 
@@ -62,13 +65,17 @@ export function LedgerPage({ navigate }: { navigate: (r: AppRoute) => void }) {
   const canView = isAdmin || (isActiveMember && orgSettings?.ledgerVisibleToMembers !== false);
 
   useEffect(() => {
-    if (!db || !canView) return;
+    if (!db || !canView) {
+      setLoading(false);
+      return;
+    }
     const unsub = onSnapshot(
       query(collection(db, 'ledger_entries'), orderBy('date', 'desc'), limit(200)),
       (snap) => {
         setEntries(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<LedgerEntry, 'id'>) })));
+        setLoading(false);
       },
-      () => {}
+      () => setLoading(false)
     );
     return () => unsub();
   }, [canView]);
@@ -155,7 +162,7 @@ export function LedgerPage({ navigate }: { navigate: (r: AppRoute) => void }) {
       setNotes('');
       setVoucherFile(null);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Save failed.', 'error');
+      showToast(formatFriendlyError(err, lang, 'Save failed.'), 'error');
     } finally {
       setSaving(false);
     }
@@ -219,11 +226,11 @@ export function LedgerPage({ navigate }: { navigate: (r: AppRoute) => void }) {
 
       {/* Category Chart */}
       {chartData.length > 0 && (
-        <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 space-y-3">
+        <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 space-y-3 overflow-x-hidden">
           <h2 className="text-xs font-bold text-slate-700 dark:text-slate-200">
             {t('categoryBreakdown')}
           </h2>
-          <div className="h-44 w-full">
+          <div className="h-44 w-full min-w-0">
             <ResponsiveContainer width="100%" height="100%">
               <BarChart data={chartData}>
                 <XAxis dataKey="name" tick={{ fontSize: 10 }} interval={0} angle={-18} textAnchor="end" height={45} />
@@ -254,7 +261,9 @@ export function LedgerPage({ navigate }: { navigate: (r: AppRoute) => void }) {
       </div>
 
       {/* Entries */}
-      {filtered.length === 0 ? (
+      {loading ? (
+        <CardSkeleton rows={3} />
+      ) : filtered.length === 0 ? (
         <EmptyState icon={Wallet} title={t('noLedgerEntries')} />
       ) : (
         <div className="space-y-2.5">
@@ -295,7 +304,7 @@ export function LedgerPage({ navigate }: { navigate: (r: AppRoute) => void }) {
         <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-sm">
           <form
             onSubmit={handleSave}
-            className="w-full max-w-[460px] rounded-t-3xl sm:rounded-3xl bg-white dark:bg-slate-900 p-5 space-y-3 animate-sheet-up max-h-[90dvh] overflow-y-auto"
+            className="w-full max-w-[460px] rounded-t-3xl sm:rounded-3xl bg-white dark:bg-slate-900 p-5 space-y-3 animate-sheet-up max-h-[90dvh] overflow-y-auto pb-safe"
           >
             <div className="flex items-center justify-between mb-1">
               <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">{t('addEntry')}</h2>

@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Bell, Home, MessageCircle, User, Wallet } from 'lucide-react';
 import { isFirebaseConfigured } from './config/firebase';
 import { AuthProvider, useAuth } from './context/AuthContext';
@@ -11,10 +11,12 @@ import { LanguageProvider, useLanguage } from './context/LanguageContext';
 import { ThemeProvider } from './context/ThemeContext';
 import { ToastProvider } from './context/ToastContext';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { LiveNoticeTicker } from './components/LiveNoticeTicker';
+import { NoticeDetailModal } from './components/NoticeDetailModal';
 import { OfflineBanner } from './components/PWAInstallButton';
 import { UpdateModal } from './components/UpdateModal';
 import { checkForRemoteUpdate } from './services/updaterService';
-import type { AppRoute, RemoteRelease } from './types';
+import type { AppRoute, NoticeItem, RemoteRelease } from './types';
 
 import { FirebaseSetupScreen } from './pages/FirebaseSetupScreen';
 import { SplashPage } from './pages/SplashPage';
@@ -41,6 +43,14 @@ import {
 
 const SPLASH_SEEN_KEY = 'bh_splash_seen';
 
+interface CapacitorAppPlugin {
+  addListener?: (
+    eventName: 'backButton',
+    listenerFunc: () => void
+  ) => Promise<{ remove: () => Promise<void> | void }> | { remove: () => void };
+  exitApp?: () => Promise<void> | void;
+}
+
 function AppShell() {
   const { authReady } = useAuth();
   const { t } = useLanguage();
@@ -53,6 +63,109 @@ function AppShell() {
     }
   });
   const [availableRelease, setAvailableRelease] = useState<RemoteRelease | null>(null);
+  const [hasActiveTicker, setHasActiveTicker] = useState(false);
+  const [tickerNotice, setTickerNotice] = useState<NoticeItem | null>(null);
+
+  const routeRef = useRef<AppRoute>(route);
+  const tickerNoticeRef = useRef<NoticeItem | null>(tickerNotice);
+  const releaseRef = useRef<RemoteRelease | null>(availableRelease);
+
+  useEffect(() => {
+    routeRef.current = route;
+  }, [route]);
+
+  useEffect(() => {
+    tickerNoticeRef.current = tickerNotice;
+  }, [tickerNotice]);
+
+  useEffect(() => {
+    releaseRef.current = availableRelease;
+  }, [availableRelease]);
+
+  const navigate = useCallback((r: AppRoute, replaceHistory = false) => {
+    setTickerNotice(null);
+    setRoute(r);
+    try {
+      if (replaceHistory) {
+        window.history.replaceState({ route: r }, '');
+      } else if (routeRef.current !== r) {
+        window.history.pushState({ route: r }, '');
+      }
+    } catch {
+      // ignore history errors inside restricted webviews
+    }
+    window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+  }, []);
+
+  // Browser back button / swipe-back support
+  useEffect(() => {
+    const onPopState = (e: PopStateEvent) => {
+      if (tickerNoticeRef.current) {
+        setTickerNotice(null);
+        return;
+      }
+      if (releaseRef.current) {
+        setAvailableRelease(null);
+        return;
+      }
+      const next = (e.state as { route?: AppRoute } | null)?.route;
+      if (next) {
+        setRoute(next);
+      } else if (routeRef.current !== 'home' && routeRef.current !== 'splash') {
+        setRoute('home');
+      }
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  // Capacitor Android hardware back button handling (zero extra npm deps)
+  useEffect(() => {
+    const cap = (
+      window as unknown as {
+        Capacitor?: { Plugins?: { App?: CapacitorAppPlugin } };
+      }
+    ).Capacitor;
+    const appPlugin = cap?.Plugins?.App;
+    if (!appPlugin?.addListener) return;
+
+    let removed = false;
+    let removeFn: (() => void | Promise<void>) | undefined;
+
+    const register = async () => {
+      try {
+        const handle = await appPlugin.addListener!('backButton', () => {
+          if (tickerNoticeRef.current) {
+            setTickerNotice(null);
+            return;
+          }
+          if (releaseRef.current) {
+            setAvailableRelease(null);
+            return;
+          }
+          const current = routeRef.current;
+          if (current !== 'home' && current !== 'splash') {
+            navigate('home', true);
+            return;
+          }
+          void appPlugin.exitApp?.();
+        });
+        if (removed) {
+          void handle.remove();
+        } else {
+          removeFn = () => handle.remove();
+        }
+      } catch {
+        // ignore if plugin unavailable
+      }
+    };
+    void register();
+
+    return () => {
+      removed = true;
+      void removeFn?.();
+    };
+  }, [navigate]);
 
   useEffect(() => {
     if (!isFirebaseConfigured) return;
@@ -76,16 +189,12 @@ function AppShell() {
 
   if (!authReady) {
     return (
-      <div className="min-h-dvh flex items-center justify-center bg-emerald-950 text-amber-200 text-sm font-medium">
-        {t('loading')}
+      <div className="min-h-dvh flex flex-col items-center justify-center gap-3 bg-emerald-950 text-amber-200 text-sm font-medium">
+        <span className="w-7 h-7 rounded-full border-2 border-amber-300/30 border-t-amber-300 animate-spin" />
+        <span>{t('loading')}</span>
       </div>
     );
   }
-
-  const navigate = (r: AppRoute) => {
-    setRoute(r);
-    window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
-  };
 
   const enterFromSplash = () => {
     try {
@@ -93,7 +202,7 @@ function AppShell() {
     } catch {
       // ignore
     }
-    navigate('home');
+    navigate('home', true);
   };
 
   const hideBottomNav = route === 'splash' || route === 'login' || route === 'register';
@@ -121,7 +230,7 @@ function AppShell() {
       case 'installments':
         return <InstallmentsPage navigate={navigate} />;
       case 'chat':
-        return <ChatPage navigate={navigate} />;
+        return <ChatPage navigate={navigate} hasActiveTicker={hasActiveTicker} />;
       case 'notices':
         return <NoticesPage navigate={navigate} />;
       case 'profile':
@@ -155,13 +264,28 @@ function AppShell() {
     }
   };
 
+  const mainPaddingClass =
+    hideBottomNav || route === 'chat'
+      ? ''
+      : hasActiveTicker
+        ? 'pb-[calc(6.75rem+max(env(safe-area-inset-bottom),0.5rem))]'
+        : 'pb-[calc(4.5rem+max(env(safe-area-inset-bottom),0.5rem))]';
+
   return (
     <div className="min-h-dvh bg-slate-200/70 dark:bg-black flex justify-center">
       <div className="w-full max-w-[480px] min-h-dvh bg-slate-50 dark:bg-slate-950 shadow-xl flex flex-col relative overflow-x-clip">
         <OfflineBanner />
-        <main className={`flex-1 ${hideBottomNav || route === 'chat' ? '' : 'pb-20'}`}>
-          {renderPage()}
+        <main className={`flex-1 transition-[padding] duration-300 ${mainPaddingClass}`}>
+          <div key={route} className={route === 'chat' ? 'h-full' : 'animate-fade-up'}>
+            {renderPage()}
+          </div>
         </main>
+
+        <LiveNoticeTicker
+          hidden={hideBottomNav}
+          onSelectNotice={setTickerNotice}
+          onActiveChange={setHasActiveTicker}
+        />
 
         {!hideBottomNav && (
           <nav
@@ -176,7 +300,7 @@ function AppShell() {
                   <button
                     key={item.id}
                     onClick={() => navigate(item.id)}
-                    className={`flex flex-col items-center justify-center gap-0.5 min-h-[48px] transition-colors ${
+                    className={`flex flex-col items-center justify-center gap-0.5 min-h-[48px] transition-all active:scale-95 ${
                       active
                         ? 'text-emerald-800 dark:text-emerald-400'
                         : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
@@ -192,6 +316,11 @@ function AppShell() {
             </div>
           </nav>
         )}
+
+        <NoticeDetailModal
+          notice={tickerNotice}
+          onClose={() => setTickerNotice(null)}
+        />
 
         {availableRelease && (
           <UpdateModal

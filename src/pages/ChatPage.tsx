@@ -42,10 +42,17 @@ import { EmptyState } from '../components/EmptyState';
 import { safeFileName, uploadFileToStorage } from '../services/storageService';
 import type { AppRoute, ChatGroup, ChatGroupMember, ChatMessage } from '../types';
 import { formatRelativeDateGroup, formatTime } from '../utils/format';
+import { formatFriendlyError } from '../utils/firestoreErrors';
 
 const REACTION_EMOJIS = ['👍', '❤️', '😂', '🤲', '✅'];
 
-export function ChatPage({ navigate }: { navigate: (r: AppRoute) => void }) {
+export function ChatPage({
+  navigate,
+  hasActiveTicker = false,
+}: {
+  navigate: (r: AppRoute) => void;
+  hasActiveTicker?: boolean;
+}) {
   const { firebaseUser, profile, isAdmin, isActiveMember } = useAuth();
   const { lang, t } = useLanguage();
   const { showToast } = useToast();
@@ -210,7 +217,7 @@ export function ChatPage({ navigate }: { navigate: (r: AppRoute) => void }) {
         setEditingMsg(null);
         setText('');
       } catch (err) {
-        showToast(err instanceof Error ? err.message : 'Edit failed.', 'error');
+        showToast(formatFriendlyError(err, lang, 'Edit failed.'), 'error');
       }
       return;
     }
@@ -248,7 +255,7 @@ export function ChatPage({ navigate }: { navigate: (r: AppRoute) => void }) {
       setReplyTo(null);
       void updateTyping(false);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Message failed.', 'error');
+      showToast(formatFriendlyError(err, lang, 'Message failed.'), 'error');
     }
   };
 
@@ -278,8 +285,8 @@ export function ChatPage({ navigate }: { navigate: (r: AppRoute) => void }) {
         lastMessageAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
-    } catch {
-      showToast('Image upload failed. Check Firebase Storage rules.', 'error');
+    } catch (err) {
+      showToast(formatFriendlyError(err, lang, 'Image upload failed. Check Firebase Storage rules.'), 'error');
     }
   };
 
@@ -323,8 +330,8 @@ export function ChatPage({ navigate }: { navigate: (r: AppRoute) => void }) {
             lastMessageAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           });
-        } catch {
-          showToast('Voice upload failed. Check Firebase Storage.', 'error');
+        } catch (err) {
+          showToast(formatFriendlyError(err, lang, 'Voice upload failed. Check Firebase Storage.'), 'error');
         }
         setRecordSec(0);
       };
@@ -372,19 +379,23 @@ export function ChatPage({ navigate }: { navigate: (r: AppRoute) => void }) {
       });
       setSelectedMsg(null);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Delete failed.', 'error');
+      showToast(formatFriendlyError(err, lang, 'Delete failed.'), 'error');
     }
   };
 
   const pinMessage = async (msg: ChatMessage) => {
     if (!db || !activeGroup?.id || !msg.id || !isAdmin) return;
-    await updateDoc(doc(db, 'groups', activeGroup.id), {
-      pinnedMessageId: msg.id,
-      pinnedText: msg.text || msg.type,
-      updatedAt: serverTimestamp(),
-    });
-    setSelectedMsg(null);
-    showToast('Message pinned.', 'success');
+    try {
+      await updateDoc(doc(db, 'groups', activeGroup.id), {
+        pinnedMessageId: msg.id,
+        pinnedText: msg.text || msg.type,
+        updatedAt: serverTimestamp(),
+      });
+      setSelectedMsg(null);
+      showToast('Message pinned.', 'success');
+    } catch (err) {
+      showToast(formatFriendlyError(err, lang), 'error');
+    }
   };
 
   const toggleMute = async () => {
@@ -394,54 +405,69 @@ export function ChatPage({ navigate }: { navigate: (r: AppRoute) => void }) {
         muted: !muted,
       });
       setMuted((m) => !m);
-    } catch {
-      // ignore
+    } catch (err) {
+      showToast(formatFriendlyError(err, lang), 'error');
     }
   };
 
   const toggleAdminsOnly = async () => {
     if (!db || !activeGroup?.id || !isAdmin) return;
-    await updateDoc(doc(db, 'groups', activeGroup.id), {
-      adminsOnly: !activeGroup.adminsOnly,
-      updatedAt: serverTimestamp(),
-    });
+    try {
+      await updateDoc(doc(db, 'groups', activeGroup.id), {
+        adminsOnly: !activeGroup.adminsOnly,
+        updatedAt: serverTimestamp(),
+      });
+    } catch (err) {
+      showToast(formatFriendlyError(err, lang), 'error');
+    }
   };
 
   const handleCreateSubGroup = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!db || !firebaseUser?.uid || !isAdmin) return;
-    const ref = await addDoc(collection(db, 'groups'), {
-      name: newGroupName.trim(),
-      nameBn: newGroupName.trim(),
-      description: newGroupDesc.trim(),
-      isOfficial: false,
-      adminsOnly: false,
-      memberCount: 1,
-      lastMessageText: 'Group created',
-      lastMessageAt: serverTimestamp(),
-      createdBy: firebaseUser.uid,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-    await setDoc(doc(db, 'groups', ref.id, 'members', firebaseUser.uid), {
-      uid: firebaseUser.uid,
-      memberName: profile?.fullName || 'Admin',
-      memberId: profile?.memberId || null,
-      designation: profile?.designation || 'Admin',
-      photoUrl: profile?.photoUrl || null,
-      role: 'admin',
-      muted: false,
-      joinedAt: serverTimestamp(),
-    });
-    setShowCreateGroup(false);
-    setNewGroupName('');
-    setNewGroupDesc('');
+    try {
+      const ref = await addDoc(collection(db, 'groups'), {
+        name: newGroupName.trim(),
+        nameBn: newGroupName.trim(),
+        description: newGroupDesc.trim(),
+        isOfficial: false,
+        adminsOnly: false,
+        memberCount: 1,
+        lastMessageText: 'Group created',
+        lastMessageAt: serverTimestamp(),
+        createdBy: firebaseUser.uid,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      await setDoc(doc(db, 'groups', ref.id, 'members', firebaseUser.uid), {
+        uid: firebaseUser.uid,
+        memberName: profile?.fullName || 'Admin',
+        memberId: profile?.memberId || null,
+        designation: profile?.designation || 'Admin',
+        photoUrl: profile?.photoUrl || null,
+        role: 'admin',
+        muted: false,
+        joinedAt: serverTimestamp(),
+      });
+      setShowCreateGroup(false);
+      setNewGroupName('');
+      setNewGroupDesc('');
+      showToast('Group created.', 'success');
+    } catch (err) {
+      showToast(formatFriendlyError(err, lang), 'error');
+    }
   };
 
   // Group list view when no group is open
   if (!activeGroup) {
     return (
-      <div className="p-4 pb-8 space-y-4 animate-fade-up">
+      <div
+        className={`p-4 space-y-4 animate-fade-up ${
+          hasActiveTicker
+            ? 'pb-[calc(6.75rem+max(env(safe-area-inset-bottom),0.5rem))]'
+            : 'pb-[calc(4.5rem+max(env(safe-area-inset-bottom),0.5rem))]'
+        }`}
+      >
         <div className="flex items-center justify-between">
           <h1 className="text-lg font-bold text-slate-900 dark:text-slate-100">{t('groupChat')}</h1>
           {isAdmin && (
@@ -483,7 +509,7 @@ export function ChatPage({ navigate }: { navigate: (r: AppRoute) => void }) {
 
         {showCreateGroup && (
           <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-sm">
-            <form onSubmit={handleCreateSubGroup} className="w-full max-w-[460px] rounded-t-3xl sm:rounded-3xl bg-white dark:bg-slate-900 p-5 space-y-3 animate-sheet-up">
+            <form onSubmit={handleCreateSubGroup} className="w-full max-w-[460px] rounded-t-3xl sm:rounded-3xl bg-white dark:bg-slate-900 p-5 space-y-3 animate-sheet-up pb-safe">
               <div className="flex items-center justify-between">
                 <h2 className="text-base font-bold">{t('createSubGroup')}</h2>
                 <button type="button" onClick={() => setShowCreateGroup(false)}><X className="w-4 h-4" /></button>
@@ -502,7 +528,13 @@ export function ChatPage({ navigate }: { navigate: (r: AppRoute) => void }) {
   const canSend = isAdmin || !activeGroup.adminsOnly;
 
   return (
-    <div className="flex flex-col h-[calc(100dvh-64px)] bg-slate-100 dark:bg-slate-950">
+    <div
+      className={`flex flex-col bg-slate-100 dark:bg-slate-950 transition-[height] duration-300 ${
+        hasActiveTicker
+          ? 'h-[calc(100dvh-6.25rem-max(env(safe-area-inset-bottom),0.5rem))]'
+          : 'h-[calc(100dvh-4rem-max(env(safe-area-inset-bottom),0.5rem))]'
+      }`}
+    >
       {/* Chat Header */}
       <div className="bg-emerald-900 text-white px-3 py-2.5 flex items-center gap-2 shrink-0 pt-safe">
         <button onClick={() => setActiveGroup(null)} className="w-9 h-9 rounded-xl hover:bg-white/10 flex items-center justify-center">
@@ -695,7 +727,7 @@ export function ChatPage({ navigate }: { navigate: (r: AppRoute) => void }) {
       {/* Message Action Sheet */}
       {selectedMsg && (
         <div className="fixed inset-0 z-50 bg-black/40 flex items-end justify-center" onClick={() => setSelectedMsg(null)}>
-          <div className="w-full max-w-[460px] rounded-t-3xl bg-white dark:bg-slate-900 p-5 space-y-4 animate-sheet-up" onClick={(e) => e.stopPropagation()}>
+          <div className="w-full max-w-[460px] rounded-t-3xl bg-white dark:bg-slate-900 p-5 space-y-4 animate-sheet-up pb-safe" onClick={(e) => e.stopPropagation()}>
             <div className="flex justify-around">
               {REACTION_EMOJIS.map((emoji) => (
                 <button
@@ -739,7 +771,7 @@ export function ChatPage({ navigate }: { navigate: (r: AppRoute) => void }) {
       {/* Group Info Drawer */}
       {showInfo && (
         <div className="fixed inset-0 z-50 bg-black/50 flex items-end sm:items-center justify-center" onClick={() => setShowInfo(false)}>
-          <div className="w-full max-w-[460px] max-h-[85dvh] overflow-y-auto rounded-t-3xl sm:rounded-3xl bg-white dark:bg-slate-900 p-5 space-y-4 animate-sheet-up" onClick={(e) => e.stopPropagation()}>
+          <div className="w-full max-w-[460px] max-h-[85dvh] overflow-y-auto rounded-t-3xl sm:rounded-3xl bg-white dark:bg-slate-900 p-5 space-y-4 animate-sheet-up pb-safe" onClick={(e) => e.stopPropagation()}>
             <div className="flex items-center justify-between">
               <h2 className="text-base font-bold">{t('groupInfo')}</h2>
               <button onClick={() => setShowInfo(false)}><X className="w-4 h-4" /></button>

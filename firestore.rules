@@ -177,6 +177,23 @@ service cloud.firestore {
         && isOptStr(data, 'memberId', 40);
     }
 
+    function isValidInstallmentSchedule(data) {
+      return data.keys().hasAll(['year', 'months'])
+        && data.year is number && data.year >= 2000 && data.year <= 2100
+        && data.months is map
+        && (!('allowAdvancePayment' in data) || data.allowAdvancePayment is bool)
+        && isOptStr(data, 'updatedBy', 128);
+    }
+
+    function isValidMemberOverride(data, uid) {
+      return data.keys().hasAll(['uid', 'year', 'months'])
+        && data.uid == uid
+        && data.year is number && data.year >= 2000 && data.year <= 2100
+        && data.months is map
+        && isOptStr(data, 'note', 500)
+        && isOptStr(data, 'updatedBy', 128);
+    }
+
     function isValidInstallment(data) {
       return data.keys().hasAll(['uid', 'year', 'month', 'amount', 'status'])
         && isStr(data.uid, 128)
@@ -212,7 +229,10 @@ service cloud.firestore {
         && isOptStr(data, 'titleBn', 240)
         && isOptStr(data, 'bodyBn', 6000)
         && isOptStr(data, 'attachmentUrl', 600)
-        && isOptStr(data, 'createdByName', 120);
+        && isOptStr(data, 'createdByName', 120)
+        && (!('showInTicker' in data) || data.showInTicker is bool)
+        && isOptStr(data, 'tickerText', 240)
+        && isOptStr(data, 'tickerExpiresAt', 64);
     }
 
     function isValidEvent(data) {
@@ -409,8 +429,22 @@ service cloud.firestore {
     }
 
     // ------------------------------------------------------------------
-    // Installments, Payments, Receipts
+    // Installment Schedules, Overrides, Installments, Payments, Receipts
     // ------------------------------------------------------------------
+    match /installment_schedules/{year} {
+      allow get: if isValidId(year) && isSignedIn();
+      allow list: if isSignedIn();
+      allow create, update: if isValidId(year) && isAdmin() && isValidInstallmentSchedule(incoming());
+      allow delete: if isValidId(year) && isAdmin();
+
+      match /overrides/{uid} {
+        allow get: if isValidId(year) && isValidId(uid) && (isOwner(uid) || isAdmin());
+        allow list: if isValidId(year) && isAdmin();
+        allow create, update: if isValidId(year) && isValidId(uid) && isAdmin() && isValidMemberOverride(incoming(), uid);
+        allow delete: if isValidId(year) && isValidId(uid) && isAdmin();
+      }
+    }
+
     match /installments/{installmentKey} {
       allow get: if isValidId(installmentKey) && (isAdmin() || (isSignedIn() && resource.data.uid == request.auth.uid));
       allow list: if isAdmin() || (isSignedIn() && resource.data.uid == request.auth.uid);

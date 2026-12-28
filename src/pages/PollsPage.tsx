@@ -17,8 +17,11 @@ import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import { useToast } from '../context/ToastContext';
 import { EmptyState } from '../components/EmptyState';
+import { ConfirmDialog } from '../components/ConfirmDialog';
+import { CardSkeleton } from '../components/Skeletons';
 import type { AppRoute, PollItem } from '../types';
 import { formatDate, toLocalDigits } from '../utils/format';
+import { formatFriendlyError } from '../utils/firestoreErrors';
 
 export function PollsPage({ navigate }: { navigate: (r: AppRoute) => void }) {
   const { firebaseUser, profile, isAdmin, isActiveMember } = useAuth();
@@ -26,8 +29,11 @@ export function PollsPage({ navigate }: { navigate: (r: AppRoute) => void }) {
   const { showToast } = useToast();
 
   const [polls, setPolls] = useState<PollItem[]>([]);
+  const [loading, setLoading] = useState(Boolean(db && isActiveMember));
   const [myVotes, setMyVotes] = useState<Record<string, string[]>>({});
   const [showCreate, setShowCreate] = useState(false);
+  const [confirmCloseId, setConfirmCloseId] = useState<string | null>(null);
+  const [closingPoll, setClosingPoll] = useState(false);
 
   // Create form
   const [questionEn, setQuestionEn] = useState('');
@@ -39,13 +45,17 @@ export function PollsPage({ navigate }: { navigate: (r: AppRoute) => void }) {
   const [creating, setCreating] = useState(false);
 
   useEffect(() => {
-    if (!db || !isActiveMember) return;
+    if (!db || !isActiveMember) {
+      setLoading(false);
+      return;
+    }
     const unsub = onSnapshot(
       query(collection(db, 'polls'), orderBy('createdAt', 'desc'), limit(50)),
       (snap) => {
         setPolls(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<PollItem, 'id'>) })));
+        setLoading(false);
       },
-      () => {}
+      () => setLoading(false)
     );
     return () => unsub();
   }, [isActiveMember]);
@@ -143,7 +153,7 @@ export function PollsPage({ navigate }: { navigate: (r: AppRoute) => void }) {
       });
       showToast(t('voted'), 'success');
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Vote failed.', 'error');
+      showToast(formatFriendlyError(err, lang, 'Vote failed.'), 'error');
     }
   };
 
@@ -183,7 +193,7 @@ export function PollsPage({ navigate }: { navigate: (r: AppRoute) => void }) {
       setOptionInputs(['', '']);
       setDeadlineAt('');
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Could not create poll.', 'error');
+      showToast(formatFriendlyError(err, lang, 'Could not create poll.'), 'error');
     } finally {
       setCreating(false);
     }
@@ -191,11 +201,19 @@ export function PollsPage({ navigate }: { navigate: (r: AppRoute) => void }) {
 
   const closePoll = async (pollId: string) => {
     if (!db) return;
-    await updateDoc(doc(db, 'polls', pollId), {
-      status: 'closed',
-      updatedAt: serverTimestamp(),
-    });
-    showToast('Poll closed.', 'info');
+    setClosingPoll(true);
+    try {
+      await updateDoc(doc(db, 'polls', pollId), {
+        status: 'closed',
+        updatedAt: serverTimestamp(),
+      });
+      showToast(lang === 'bn' ? 'ভোট বন্ধ করা হয়েছে।' : 'Poll closed.', 'info');
+      setConfirmCloseId(null);
+    } catch (err) {
+      showToast(formatFriendlyError(err, lang), 'error');
+    } finally {
+      setClosingPoll(false);
+    }
   };
 
   return (
@@ -222,7 +240,9 @@ export function PollsPage({ navigate }: { navigate: (r: AppRoute) => void }) {
         )}
       </div>
 
-      {polls.length === 0 ? (
+      {loading ? (
+        <CardSkeleton rows={3} />
+      ) : polls.length === 0 ? (
         <EmptyState icon={Vote} title={t('noPollsYet')} />
       ) : (
         <div className="space-y-4">
@@ -251,7 +271,7 @@ export function PollsPage({ navigate }: { navigate: (r: AppRoute) => void }) {
                   </div>
                   {isAdmin && poll.status === 'active' && poll.id && (
                     <button
-                      onClick={() => void closePoll(poll.id!)}
+                      onClick={() => setConfirmCloseId(poll.id!)}
                       className="text-[11px] font-semibold text-rose-600 dark:text-rose-400 shrink-0"
                     >
                       {t('closePoll')}
@@ -301,7 +321,7 @@ export function PollsPage({ navigate }: { navigate: (r: AppRoute) => void }) {
         <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-sm">
           <form
             onSubmit={handleCreatePoll}
-            className="w-full max-w-[460px] rounded-t-3xl sm:rounded-3xl bg-white dark:bg-slate-900 p-5 space-y-3 animate-sheet-up max-h-[90dvh] overflow-y-auto"
+            className="w-full max-w-[460px] rounded-t-3xl sm:rounded-3xl bg-white dark:bg-slate-900 p-5 space-y-3 animate-sheet-up max-h-[90dvh] overflow-y-auto pb-safe"
           >
             <div className="flex items-center justify-between">
               <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">{t('createPoll')}</h2>
@@ -350,6 +370,22 @@ export function PollsPage({ navigate }: { navigate: (r: AppRoute) => void }) {
           </form>
         </div>
       )}
+
+      <ConfirmDialog
+        open={Boolean(confirmCloseId)}
+        title={t('closePoll')}
+        message={
+          lang === 'bn'
+            ? 'আপনি কি নিশ্চিত যে এই ভোটটি বন্ধ করতে চান? এরপর কেউ আর ভোট দিতে পারবে না।'
+            : 'Are you sure you want to close this poll? Members will no longer be able to vote.'
+        }
+        confirmLabel={t('closePoll')}
+        loading={closingPoll}
+        onCancel={() => setConfirmCloseId(null)}
+        onConfirm={() => {
+          if (confirmCloseId) void closePoll(confirmCloseId);
+        }}
+      />
     </div>
   );
 }

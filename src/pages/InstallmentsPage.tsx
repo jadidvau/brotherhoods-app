@@ -1,10 +1,12 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  Calendar,
   CheckCircle2,
   Clock,
   Copy,
   CreditCard,
   Download,
+  Info,
   Lock,
   Receipt,
   Upload,
@@ -25,10 +27,13 @@ import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import { useToast } from '../context/ToastContext';
 import { EmptyState } from '../components/EmptyState';
+import { CardSkeleton } from '../components/Skeletons';
 import { safeFileName, uploadFileToStorage } from '../services/storageService';
 import type {
   AppRoute,
   InstallmentRecord,
+  InstallmentSchedule,
+  MemberInstallmentOverride,
   PaymentMethodId,
   PaymentSubmission,
 } from '../types';
@@ -37,6 +42,8 @@ import {
   getMonthName,
   toLocalDigits,
 } from '../utils/format';
+import { formatFriendlyError } from '../utils/firestoreErrors';
+import { computeMemberInstallmentSummary } from '../utils/installmentUtils';
 
 export function InstallmentsPage({ navigate }: { navigate: (r: AppRoute) => void }) {
   const { firebaseUser, profile, isActiveMember, orgSettings, paymentSettings } = useAuth();
@@ -45,8 +52,11 @@ export function InstallmentsPage({ navigate }: { navigate: (r: AppRoute) => void
 
   const currentYear = new Date().getFullYear();
   const [year, setYear] = useState(currentYear);
+  const [schedule, setSchedule] = useState<InstallmentSchedule | null>(null);
+  const [override, setOverride] = useState<MemberInstallmentOverride | null>(null);
   const [records, setRecords] = useState<InstallmentRecord[]>([]);
   const [myPayments, setMyPayments] = useState<PaymentSubmission[]>([]);
+  const [loading, setLoading] = useState(true);
   const [showPayModal, setShowPayModal] = useState(false);
 
   // Payment form state
@@ -57,22 +67,64 @@ export function InstallmentsPage({ navigate }: { navigate: (r: AppRoute) => void
   const [note, setNote] = useState('');
   const [screenshotFile, setScreenshotFile] = useState<File | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [formError, setFormError] = useState('');
 
   useEffect(() => {
-    if (!db || !firebaseUser?.uid || !isActiveMember) return;
+    if (!db || !firebaseUser?.uid || !isActiveMember) {
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    const firestore = db;
+    const uid = firebaseUser.uid;
+    let settledCount = 0;
+    const markSettled = () => {
+      settledCount += 1;
+      if (settledCount >= 3) setLoading(false);
+    };
+
+    const unsubSchedule = onSnapshot(
+      doc(firestore, 'installment_schedules', String(year)),
+      (snap) => {
+        setSchedule(snap.exists() ? ({ id: snap.id, ...(snap.data() as Omit<InstallmentSchedule, 'id'>) }) : null);
+        markSettled();
+      },
+      () => {
+        setSchedule(null);
+        markSettled();
+      }
+    );
+
+    const unsubOverride = onSnapshot(
+      doc(firestore, 'installment_schedules', String(year), 'overrides', uid),
+      (snap) => {
+        setOverride(snap.exists() ? ({ id: snap.id, ...(snap.data() as Omit<MemberInstallmentOverride, 'id'>) }) : null);
+        markSettled();
+      },
+      () => {
+        setOverride(null);
+        markSettled();
+      }
+    );
+
     const unsubInst = onSnapshot(
       query(
-        collection(db, 'installments'),
-        where('uid', '==', firebaseUser.uid),
+        collection(firestore, 'installments'),
+        where('uid', '==', uid),
         where('year', '==', year)
       ),
       (snap) => {
         setRecords(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<InstallmentRecord, 'id'>) })));
+        markSettled();
       },
-      () => {}
+      () => {
+        setRecords([]);
+        markSettled();
+      }
     );
+
     const unsubPay = onSnapshot(
-      query(collection(db, 'payments'), where('uid', '==', firebaseUser.uid)),
+      query(collection(firestore, 'payments'), where('uid', '==', uid)),
       (snap) => {
         const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<PaymentSubmission, 'id'>) }));
         list.sort((a, b) => Number((b.year || 0) - (a.year || 0)));
@@ -80,35 +132,37 @@ export function InstallmentsPage({ navigate }: { navigate: (r: AppRoute) => void
       },
       () => {}
     );
+
     return () => {
+      unsubSchedule();
+      unsubOverride();
       unsubInst();
       unsubPay();
     };
   }, [firebaseUser?.uid, isActiveMember, year]);
 
-  const rate = orgSettings?.monthlyFee ?? 0;
   const currency = orgSettings?.currency || '৳';
 
-  const statusByMonth = useMemo(() => {
-    const map: Record<number, 'paid' | 'pending' | 'due'> = {};
-    for (let m = 1; m <= 12; m++) map[m] = 'due';
-    for (const r of records) {
-      map[r.month] = r.status;
+  const summary = useMemo(
+    () => computeMemberInstallmentSummary({ schedule, override, records }),
+    [schedule, override, records]
+  );
+
+  // Determine payable months: strictly published due months, plus unset months ONLY if Admin enabled allowAdvancePayment and a rate exists
+  const getPayableInfo = (m: number): { selectable: boolean; amount: number; isAdvance: boolean } => {
+    const item = summary.months[m - 1];
+    if (!item) return { selectable: false, amount: 0, isAdvance: false };
+    if (item.status === 'due') {
+      return { selectable: true, amount: item.amount, isAdvance: false };
     }
-    return map;
-  }, [records]);
+    if (item.status === 'not_set' && summary.allowAdvancePayment && summary.latestActiveAmount > 0) {
+      return { selectable: true, amount: summary.latestActiveAmount, isAdvance: true };
+    }
+    return { selectable: false, amount: 0, isAdvance: false };
+  };
 
-  const totalPaid = useMemo(
-    () => records.filter((r) => r.status === 'paid').reduce((s, r) => s + Number(r.amount || rate), 0),
-    [records, rate]
-  );
-
-  const unpaidMonths = useMemo(
-    () => Array.from({ length: 12 }, (_, i) => i + 1).filter((m) => statusByMonth[m] === 'due'),
-    [statusByMonth]
-  );
-
-  const totalDue = unpaidMonths.length * rate;
+  const canOpenPay =
+    summary.dueCount > 0 || (summary.allowAdvancePayment && summary.latestActiveAmount > 0);
 
   const enabledMethods = useMemo(() => {
     if (!paymentSettings) return [] as PaymentMethodId[];
@@ -127,7 +181,25 @@ export function InstallmentsPage({ navigate }: { navigate: (r: AppRoute) => void
     }
   }, [enabledMethods, method]);
 
-  const subtotal = selectedMonths.length * rate;
+  // Reset selected months when changing year
+  useEffect(() => {
+    setSelectedMonths([]);
+  }, [year]);
+
+  const selectedMonthAmounts = useMemo(() => {
+    const map: Record<string, number> = {};
+    for (const m of selectedMonths) {
+      const info = getPayableInfo(m);
+      map[String(m)] = info.amount;
+    }
+    return map;
+  }, [selectedMonths, summary]);
+
+  const subtotal = useMemo(
+    () => selectedMonths.reduce((sum, m) => sum + (selectedMonthAmounts[String(m)] ?? 0), 0),
+    [selectedMonths, selectedMonthAmounts]
+  );
+
   const charge = useMemo(() => {
     if (!paymentSettings || subtotal <= 0) return 0;
     if (method === 'bkash' || method === 'nagad' || method === 'rocket') {
@@ -168,6 +240,7 @@ export function InstallmentsPage({ navigate }: { navigate: (r: AppRoute) => void
   }
 
   const toggleMonth = (m: number) => {
+    setFormError('');
     setSelectedMonths((prev) =>
       prev.includes(m) ? prev.filter((x) => x !== m) : [...prev, m].sort((a, b) => a - b)
     );
@@ -178,19 +251,26 @@ export function InstallmentsPage({ navigate }: { navigate: (r: AppRoute) => void
       await navigator.clipboard.writeText(txt);
       showToast(t('copied'), 'success');
     } catch {
-      showToast('Copy failed', 'error');
+      showToast(lang === 'bn' ? 'কপি করা যায়নি।' : 'Copy failed.', 'error');
     }
   };
 
   const handleSubmitPayment = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!db || !firebaseUser?.uid) return;
+    setFormError('');
     if (selectedMonths.length === 0) {
-      showToast('Select at least one month.', 'error');
+      setFormError(lang === 'bn' ? 'অন্তত একটি মাস নির্বাচন করুন।' : 'Select at least one month to pay.');
+      return;
+    }
+    if (subtotal <= 0) {
+      setFormError(t('invalidAmount'));
       return;
     }
     if (method !== 'cash' && !trxId.trim()) {
-      showToast('Transaction ID (TrxID) is required.', 'error');
+      setFormError(
+        lang === 'bn' ? 'ট্রানজেকশন আইডি (TrxID) আবশ্যক।' : 'Transaction ID (TrxID) is required.'
+      );
       return;
     }
 
@@ -204,17 +284,25 @@ export function InstallmentsPage({ navigate }: { navigate: (r: AppRoute) => void
             screenshotFile
           );
         } catch {
-          // continue even if storage bucket rules need manual setup
+          showToast(
+            lang === 'bn'
+              ? 'স্ক্রিনশট আপলোড হয়নি, তবে পেমেন্ট জমা হচ্ছে।'
+              : 'Screenshot upload skipped; continuing with TrxID submission.',
+            'info'
+          );
         }
       }
 
-      const paymentRef = await addDoc(collection(db, 'payments'), {
+      const firestore = db;
+      const avgRate = Math.round((subtotal / selectedMonths.length) * 100) / 100;
+      const paymentRef = await addDoc(collection(firestore, 'payments'), {
         uid: firebaseUser.uid,
         memberId: profile?.memberId ?? null,
         memberName: profile?.fullName ?? '',
         year,
         months: selectedMonths,
-        ratePerMonth: rate,
+        monthAmounts: selectedMonthAmounts,
+        ratePerMonth: avgRate,
         subtotal,
         charge,
         totalPayable,
@@ -228,8 +316,6 @@ export function InstallmentsPage({ navigate }: { navigate: (r: AppRoute) => void
         updatedAt: serverTimestamp(),
       });
 
-      // Mark selected months pending verification
-      const firestore = db;
       await Promise.all(
         selectedMonths.map((m) =>
           setDoc(doc(firestore, 'installments', `${firebaseUser.uid}_${year}_${m}`), {
@@ -239,7 +325,7 @@ export function InstallmentsPage({ navigate }: { navigate: (r: AppRoute) => void
             memberName: profile?.fullName ?? '',
             year,
             month: m,
-            amount: rate,
+            amount: selectedMonthAmounts[String(m)] ?? avgRate,
             status: 'pending',
             paymentId: paymentRef.id,
             updatedAt: serverTimestamp(),
@@ -255,7 +341,9 @@ export function InstallmentsPage({ navigate }: { navigate: (r: AppRoute) => void
       setNote('');
       setScreenshotFile(null);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Submission failed.', 'error');
+      const msg = formatFriendlyError(err, lang);
+      setFormError(msg);
+      showToast(msg, 'error');
     } finally {
       setSubmitting(false);
     }
@@ -273,29 +361,45 @@ export function InstallmentsPage({ navigate }: { navigate: (r: AppRoute) => void
           className="min-h-[38px] px-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs font-semibold text-slate-800 dark:text-slate-200"
         >
           {[currentYear - 1, currentYear, currentYear + 1].map((y) => (
-            <option key={y} value={y}>{toLocalDigits(y, lang)}</option>
+            <option key={y} value={y}>
+              {toLocalDigits(y, lang)}
+            </option>
           ))}
         </select>
       </div>
 
-      {rate <= 0 && (
-        <div className="rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300/60 dark:border-amber-700/60 p-3.5 text-xs text-amber-800 dark:text-amber-300">
-          {t('feeNotSet')}
+      {/* Info banner when no months have been published yet */}
+      {!loading && summary.publishedCount === 0 && (
+        <div className="rounded-2xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3.5 flex items-start gap-2.5 text-xs text-slate-600 dark:text-slate-300">
+          <Info className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0 mt-0.5" />
+          <span>{t('noPublishedMonths')}</span>
         </div>
       )}
 
       {/* Summary Cards */}
       <div className="grid grid-cols-2 gap-3">
-        <div className="rounded-2xl bg-emerald-royal-gradient text-white p-4 space-y-1">
+        <div className="rounded-2xl bg-emerald-royal-gradient text-white p-4 space-y-1 shadow-sm">
           <div className="text-xs text-emerald-100/85">{t('totalPaid')}</div>
           <div className="text-xl font-bold tabular-nums">
-            {formatCurrency(totalPaid, currency, lang)}
+            {formatCurrency(summary.totalPaid, currency, lang)}
+          </div>
+          <div className="text-[11px] text-emerald-100/75 tabular-nums">
+            {toLocalDigits(summary.paidCount, lang)} {t('paidCountLabel')}
           </div>
         </div>
-        <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 space-y-1">
+        <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 space-y-1 shadow-xs">
           <div className="text-xs text-slate-500 dark:text-slate-400">{t('totalDue')}</div>
-          <div className="text-xl font-bold text-slate-900 dark:text-slate-100 tabular-nums">
-            {formatCurrency(totalDue, currency, lang)}
+          <div
+            className={`text-xl font-bold tabular-nums ${
+              summary.totalDue > 0
+                ? 'text-rose-700 dark:text-rose-400'
+                : 'text-slate-900 dark:text-slate-100'
+            }`}
+          >
+            {formatCurrency(summary.totalDue, currency, lang)}
+          </div>
+          <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+            {toLocalDigits(summary.dueCount, lang)} {t('dueCountLabel')}
           </div>
         </div>
       </div>
@@ -304,15 +408,18 @@ export function InstallmentsPage({ navigate }: { navigate: (r: AppRoute) => void
       <div className="grid grid-cols-2 gap-2.5">
         <button
           onClick={() => navigate('receipts')}
-          className="min-h-[44px] rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs font-semibold text-slate-800 dark:text-slate-200 flex items-center justify-center gap-1.5"
+          className="min-h-[44px] rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs font-semibold text-slate-800 dark:text-slate-200 flex items-center justify-center gap-1.5 hover:border-emerald-600/40 transition-colors"
         >
           <Download className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
           {t('downloadReceipts')}
         </button>
         <button
-          onClick={() => setShowPayModal(true)}
-          disabled={rate <= 0}
-          className="min-h-[44px] rounded-xl bg-emerald-800 hover:bg-emerald-900 disabled:opacity-50 text-white text-xs font-semibold flex items-center justify-center gap-1.5"
+          onClick={() => {
+            setFormError('');
+            setShowPayModal(true);
+          }}
+          disabled={!canOpenPay}
+          className="min-h-[44px] rounded-xl bg-emerald-800 hover:bg-emerald-900 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors"
         >
           <CreditCard className="w-4 h-4" />
           {t('payOnline')}
@@ -320,42 +427,99 @@ export function InstallmentsPage({ navigate }: { navigate: (r: AppRoute) => void
       </div>
 
       {/* 12-Month Visual Grid */}
-      <div className="grid grid-cols-3 gap-2.5">
-        {Array.from({ length: 12 }, (_, idx) => idx + 1).map((m) => {
-          const st = statusByMonth[m];
-          const styles =
-            st === 'paid'
-              ? 'bg-emerald-50 dark:bg-emerald-950/60 border-emerald-300 dark:border-emerald-700 text-emerald-900 dark:text-emerald-200'
-              : st === 'pending'
-              ? 'bg-amber-50 dark:bg-amber-950/50 border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-200'
-              : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300';
-          return (
-            <button
-              key={m}
-              type="button"
-              onClick={() => {
-                if (st === 'due' && rate > 0) {
-                  setSelectedMonths([m]);
-                  setShowPayModal(true);
-                }
-              }}
-              className={`rounded-2xl border p-3 text-left space-y-1.5 transition-all ${styles}`}
-            >
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-bold">{getMonthName(m, lang, true)}</span>
-                {st === 'paid' ? (
-                  <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-                ) : st === 'pending' ? (
-                  <Clock className="w-4 h-4 text-amber-600 dark:text-amber-400" />
-                ) : null}
-              </div>
-              <div className="text-[11px] font-medium opacity-85">
-                {st === 'paid' ? t('paid') : st === 'pending' ? t('pending') : t('due')}
-              </div>
-            </button>
-          );
-        })}
-      </div>
+      {loading ? (
+        <CardSkeleton rows={2} />
+      ) : (
+        <div className="grid grid-cols-3 gap-2.5">
+          {summary.months.map((item) => {
+            const payable = getPayableInfo(item.month);
+            const styles =
+              item.status === 'paid'
+                ? 'bg-emerald-50 dark:bg-emerald-950/60 border-emerald-300 dark:border-emerald-700 text-emerald-900 dark:text-emerald-200'
+                : item.status === 'pending'
+                ? 'bg-amber-50 dark:bg-amber-950/50 border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-200'
+                : item.status === 'due'
+                ? 'bg-rose-50/70 dark:bg-rose-950/35 border-rose-200 dark:border-rose-800/80 text-rose-900 dark:text-rose-200 hover:border-rose-400'
+                : 'bg-slate-100/80 dark:bg-slate-900/70 border-slate-200/80 dark:border-slate-800 text-slate-500 dark:text-slate-400';
+
+            return (
+              <button
+                key={item.month}
+                type="button"
+                disabled={!payable.selectable}
+                onClick={() => {
+                  if (payable.selectable) {
+                    setFormError('');
+                    setSelectedMonths([item.month]);
+                    setShowPayModal(true);
+                  }
+                }}
+                className={`rounded-2xl border p-3 text-left space-y-1.5 transition-all active:scale-[0.98] disabled:active:scale-100 ${styles} ${
+                  payable.selectable ? 'cursor-pointer' : 'cursor-default'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-1">
+                  <span className="text-xs font-bold">{getMonthName(item.month, lang, true)}</span>
+                  {item.status === 'paid' ? (
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                  ) : item.status === 'pending' ? (
+                    <Clock className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                  ) : null}
+                </div>
+
+                <div className="text-[11px] font-semibold leading-tight">
+                  {item.status === 'paid'
+                    ? t('paid')
+                    : item.status === 'pending'
+                    ? t('pending')
+                    : item.status === 'due'
+                    ? t('due')
+                    : t('notSet')}
+                </div>
+
+                {item.amount > 0 && (
+                  <div className="text-[11px] font-bold tabular-nums opacity-95 flex items-center gap-1 flex-wrap">
+                    <span>{formatCurrency(item.amount, currency, lang)}</span>
+                    {item.isOverride && (
+                      <span className="text-[9px] font-bold text-amber-700 dark:text-amber-300">
+                        • {t('customOverride')}
+                      </span>
+                    )}
+                  </div>
+                )}
+
+                {item.status === 'due' && item.dueDate && (
+                  <div className="text-[10px] opacity-75 flex items-center gap-1 truncate">
+                    <Calendar className="w-2.5 h-2.5 shrink-0" />
+                    <span className="truncate">{item.dueDate}</span>
+                  </div>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Optional Meeting Reference Notes for active published months */}
+      {summary.months.some((m) => m.note && m.status !== 'not_set') && (
+        <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-4 space-y-2">
+          <div className="text-xs font-bold text-slate-800 dark:text-slate-200">
+            {t('meetingRefOptional')}
+          </div>
+          <div className="space-y-1.5">
+            {summary.months
+              .filter((m) => m.note && m.status !== 'not_set')
+              .map((m) => (
+                <div key={m.month} className="text-xs text-slate-600 dark:text-slate-400">
+                  <span className="font-semibold text-slate-800 dark:text-slate-200">
+                    {getMonthName(m.month, lang, true)}:
+                  </span>{' '}
+                  {m.note}
+                </div>
+              ))}
+          </div>
+        </div>
+      )}
 
       {/* Submission History */}
       <section className="space-y-2.5">
@@ -375,7 +539,15 @@ export function InstallmentsPage({ navigate }: { navigate: (r: AppRoute) => void
                   <span className="text-sm font-bold text-slate-900 dark:text-slate-100 tabular-nums">
                     {formatCurrency(p.totalPayable, currency, lang)}
                   </span>
-                  <span className="text-xs font-semibold text-emerald-700 dark:text-emerald-400">
+                  <span
+                    className={`text-xs font-semibold ${
+                      p.status === 'approved'
+                        ? 'text-emerald-700 dark:text-emerald-400'
+                        : p.status === 'rejected'
+                        ? 'text-rose-600 dark:text-rose-400'
+                        : 'text-amber-700 dark:text-amber-400'
+                    }`}
+                  >
                     {t(p.status)}
                   </span>
                 </div>
@@ -383,7 +555,7 @@ export function InstallmentsPage({ navigate }: { navigate: (r: AppRoute) => void
                   {p.method.toUpperCase()} · {p.months.map((m) => getMonthName(m, lang, true)).join(', ')} ({toLocalDigits(p.year, lang)})
                 </div>
                 {p.trxId && (
-                  <div className="text-[11px] font-mono-data text-slate-600 dark:text-slate-300">
+                  <div className="text-[11px] font-mono-data text-slate-600 dark:text-slate-300 break-all">
                     TrxID: {p.trxId}
                     {p.receiptNumber ? ` · ${p.receiptNumber}` : ''}
                   </div>
@@ -401,15 +573,23 @@ export function InstallmentsPage({ navigate }: { navigate: (r: AppRoute) => void
 
       {/* Online Payment Sheet */}
       {showPayModal && (
-        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-sm">
-          <div className="w-full max-w-[460px] max-h-[90dvh] overflow-y-auto rounded-t-3xl sm:rounded-3xl bg-white dark:bg-slate-900 p-5 space-y-4 animate-sheet-up">
+        <div
+          className="fixed inset-0 z-[75] flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-sm"
+          onClick={() => !submitting && setShowPayModal(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-[460px] max-h-[90dvh] overflow-y-auto rounded-t-3xl sm:rounded-3xl bg-white dark:bg-slate-900 p-5 pb-safe space-y-4 animate-sheet-up"
+          >
             <div className="flex items-center justify-between">
               <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
-                {t('payOnline')}
+                {t('payOnline')} ({toLocalDigits(year, lang)})
               </h2>
               <button
+                type="button"
                 onClick={() => setShowPayModal(false)}
                 className="w-9 h-9 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center"
+                aria-label={t('close')}
               >
                 <X className="w-4 h-4" />
               </button>
@@ -417,37 +597,55 @@ export function InstallmentsPage({ navigate }: { navigate: (r: AppRoute) => void
 
             {enabledMethods.length === 0 ? (
               <EmptyState icon={CreditCard} title={t('noPaymentMethods')} />
+            ) : !canOpenPay ? (
+              <EmptyState icon={CheckCircle2} title={t('noDueMonths')} />
             ) : (
               <form onSubmit={handleSubmitPayment} className="space-y-4">
-                {/* Multi-select months */}
+                {/* Multi-select ONLY published due months (plus advance if Admin enabled) */}
                 <div className="space-y-2">
-                  <div className="flex justify-between text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  <div className="flex justify-between items-center text-xs font-semibold text-slate-700 dark:text-slate-300">
                     <span>{t('selectMonths')}</span>
-                    <span className="tabular-nums">{t('monthlyRate')}: {formatCurrency(rate, currency, lang)}</span>
+                    <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                      {summary.dueCount} {t('dueCountLabel')}
+                    </span>
                   </div>
-                  <div className="grid grid-cols-4 gap-2">
-                    {Array.from({ length: 12 }, (_, i) => i + 1).map((m) => {
-                      const locked = statusByMonth[m] !== 'due';
-                      const active = selectedMonths.includes(m);
+                  <div className="grid grid-cols-3 gap-2">
+                    {summary.months.map((item) => {
+                      const payable = getPayableInfo(item.month);
+                      const active = selectedMonths.includes(item.month);
                       return (
                         <button
-                          key={m}
+                          key={item.month}
                           type="button"
-                          disabled={locked}
-                          onClick={() => toggleMonth(m)}
-                          className={`min-h-[38px] rounded-xl text-xs font-semibold border transition-colors ${
-                            locked
-                              ? 'opacity-40 cursor-not-allowed bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700'
+                          disabled={!payable.selectable}
+                          onClick={() => toggleMonth(item.month)}
+                          className={`min-h-[48px] px-2 py-1.5 rounded-xl text-xs font-semibold border transition-colors flex flex-col items-center justify-center ${
+                            !payable.selectable
+                              ? 'opacity-40 cursor-not-allowed bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-500'
                               : active
                               ? 'bg-emerald-800 text-white border-emerald-800'
-                              : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                              : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-emerald-600/50'
                           }`}
                         >
-                          {getMonthName(m, lang, true)}
+                          <span>{getMonthName(item.month, lang, true)}</span>
+                          <span className="text-[10px] opacity-85 tabular-nums">
+                            {payable.selectable
+                              ? `${formatCurrency(payable.amount, currency, lang)}${payable.isAdvance ? ` · ${t('advancePayment')}` : ''}`
+                              : item.status === 'paid'
+                              ? t('paid')
+                              : item.status === 'pending'
+                              ? t('pending')
+                              : t('notSet')}
+                          </span>
                         </button>
                       );
                     })}
                   </div>
+                  {summary.allowAdvancePayment && summary.latestActiveAmount > 0 && (
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      {t('advanceRateHint')} ({formatCurrency(summary.latestActiveAmount, currency, lang)})
+                    </p>
+                  )}
                 </div>
 
                 {/* Method selector */}
@@ -477,18 +675,18 @@ export function InstallmentsPage({ navigate }: { navigate: (r: AppRoute) => void
                 {paymentSettings && (method === 'bkash' || method === 'nagad' || method === 'rocket') && (
                   <div className="rounded-2xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 p-3.5 space-y-2">
                     <div className="flex items-center justify-between gap-2">
-                      <div>
+                      <div className="min-w-0">
                         <div className="text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
                           {method.toUpperCase()} ({paymentSettings[method].accountType})
                         </div>
-                        <div className="text-sm font-bold font-mono-data text-slate-900 dark:text-slate-100">
+                        <div className="text-sm font-bold font-mono-data text-slate-900 dark:text-slate-100 break-all">
                           {paymentSettings[method].accountNumber}
                         </div>
                       </div>
                       <button
                         type="button"
                         onClick={() => void copyText(paymentSettings[method].accountNumber)}
-                        className="min-h-[36px] px-3 rounded-xl bg-emerald-800 text-white text-xs font-semibold flex items-center gap-1"
+                        className="min-h-[36px] px-3 rounded-xl bg-emerald-800 text-white text-xs font-semibold flex items-center gap-1 shrink-0"
                       >
                         <Copy className="w-3.5 h-3.5" />
                         {t('copy')}
@@ -507,12 +705,12 @@ export function InstallmentsPage({ navigate }: { navigate: (r: AppRoute) => void
                     <div><strong>{t('bankName')}:</strong> {paymentSettings.bank.bankName}</div>
                     <div><strong>{t('branch')}:</strong> {paymentSettings.bank.branch}</div>
                     <div><strong>{t('accountName')}:</strong> {paymentSettings.bank.accountName}</div>
-                    <div className="flex items-center justify-between pt-1">
-                      <span className="font-mono-data font-bold">{paymentSettings.bank.accountNumber}</span>
+                    <div className="flex items-center justify-between pt-1 gap-2">
+                      <span className="font-mono-data font-bold break-all">{paymentSettings.bank.accountNumber}</span>
                       <button
                         type="button"
                         onClick={() => void copyText(paymentSettings.bank.accountNumber)}
-                        className="text-emerald-700 dark:text-emerald-400 font-semibold"
+                        className="text-emerald-700 dark:text-emerald-400 font-semibold shrink-0"
                       >
                         {t('copy')}
                       </button>
@@ -529,14 +727,17 @@ export function InstallmentsPage({ navigate }: { navigate: (r: AppRoute) => void
                       value={senderNumber}
                       onChange={(e) => setSenderNumber(e.target.value)}
                       placeholder={t('senderNumber')}
-                      className="w-full min-h-[44px] px-4 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm"
+                      className="w-full min-h-[44px] px-4 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm text-slate-900 dark:text-slate-100"
                     />
                     <input
                       required
                       value={trxId}
-                      onChange={(e) => setTrxId(e.target.value)}
+                      onChange={(e) => {
+                        setTrxId(e.target.value);
+                        setFormError('');
+                      }}
                       placeholder={t('trxId')}
-                      className="w-full min-h-[44px] px-4 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-mono-data"
+                      className="w-full min-h-[44px] px-4 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-mono-data text-slate-900 dark:text-slate-100"
                     />
                     <label className="flex items-center gap-2 min-h-[44px] px-4 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 text-xs text-slate-600 dark:text-slate-300 cursor-pointer">
                       <Upload className="w-4 h-4 shrink-0" />
@@ -556,14 +757,20 @@ export function InstallmentsPage({ navigate }: { navigate: (r: AppRoute) => void
                 <input
                   value={note}
                   onChange={(e) => setNote(e.target.value)}
-                  placeholder="Note (optional)"
-                  className="w-full min-h-[44px] px-4 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm"
+                  placeholder={lang === 'bn' ? 'নোট (ঐচ্ছিক)' : 'Note (optional)'}
+                  className="w-full min-h-[44px] px-4 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm text-slate-900 dark:text-slate-100"
                 />
+
+                {formError && (
+                  <p className="text-xs font-medium text-rose-700 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-900 rounded-xl px-3 py-2">
+                    {formError}
+                  </p>
+                )}
 
                 {/* Calculation Breakdown */}
                 <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/70 p-4 space-y-1.5 text-xs tabular-nums">
                   <div className="flex justify-between text-slate-600 dark:text-slate-300">
-                    <span>{t('subtotal')} ({selectedMonths.length})</span>
+                    <span>{t('subtotal')} ({toLocalDigits(selectedMonths.length, lang)})</span>
                     <span>{formatCurrency(subtotal, currency, lang)}</span>
                   </div>
                   <div className="flex justify-between text-slate-600 dark:text-slate-300">
@@ -579,7 +786,7 @@ export function InstallmentsPage({ navigate }: { navigate: (r: AppRoute) => void
                 <button
                   type="submit"
                   disabled={submitting || selectedMonths.length === 0}
-                  className="w-full min-h-[48px] rounded-2xl bg-emerald-800 hover:bg-emerald-900 disabled:opacity-50 text-white text-sm font-semibold"
+                  className="w-full min-h-[48px] rounded-2xl bg-emerald-800 hover:bg-emerald-900 disabled:opacity-50 text-white text-sm font-semibold transition-colors"
                 >
                   {submitting ? t('loading') : t('submitPayment')}
                 </button>

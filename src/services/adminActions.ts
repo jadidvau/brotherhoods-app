@@ -308,9 +308,13 @@ export async function approvePaymentWithReceipt(params: {
         updatedAt: serverTimestamp(),
       });
 
-      const rate = params.payment.ratePerMonth ?? (params.payment.subtotal / Math.max(1, params.payment.months.length));
+      const fallbackRate = params.payment.ratePerMonth ?? (params.payment.subtotal / Math.max(1, params.payment.months.length));
       for (const month of params.payment.months) {
         const key = `${params.payment.uid}_${params.payment.year}_${month}`;
+        const customMonthAmt = params.payment.monthAmounts?.[String(month)];
+        const amount = typeof customMonthAmt === 'number' && Number.isFinite(customMonthAmt) && customMonthAmt >= 0
+          ? customMonthAmt
+          : fallbackRate;
         tx.set(doc(firestore, 'installments', key), {
           id: key,
           uid: params.payment.uid,
@@ -318,7 +322,7 @@ export async function approvePaymentWithReceipt(params: {
           memberName: params.payment.memberName ?? '',
           year: params.payment.year,
           month,
-          amount: rate,
+          amount,
           status: 'paid',
           paymentId,
           receiptNumber,
@@ -386,12 +390,19 @@ export async function recordCashInstallment(params: {
   year: number;
   months: number[];
   ratePerMonth: number;
+  monthAmounts?: Record<string, number>;
   adminUid: string;
   note?: string;
 }): Promise<string> {
   if (!db) throw new Error('Database unavailable');
   const firestore = db;
-  const subtotal = params.months.length * params.ratePerMonth;
+  const resolvedAmounts: Record<string, number> = {};
+  let subtotal = 0;
+  for (const m of params.months) {
+    const amt = params.monthAmounts?.[String(m)] ?? params.ratePerMonth;
+    resolvedAmounts[String(m)] = amt;
+    subtotal += amt;
+  }
   const paymentRef = doc(collection(firestore, 'payments'));
 
   const payload: PaymentSubmission = {
@@ -401,6 +412,7 @@ export async function recordCashInstallment(params: {
     memberName: params.member.fullName,
     year: params.year,
     months: params.months,
+    monthAmounts: resolvedAmounts,
     ratePerMonth: params.ratePerMonth,
     subtotal,
     charge: 0,

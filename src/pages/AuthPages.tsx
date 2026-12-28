@@ -8,6 +8,7 @@ import { bootstrapSuperAdmin } from '../services/adminActions';
 import { safeFileName, uploadFileToStorage } from '../services/storageService';
 import type { AppRoute, BloodGroup } from '../types';
 import { BLOOD_GROUPS } from '../utils/format';
+import { formatFriendlyError } from '../utils/firestoreErrors';
 
 export function LoginPage({ navigate }: { navigate: (r: AppRoute) => void }) {
   const { loginWithIdentifier, loginWithGoogle, sendReset, orgSettings } = useAuth();
@@ -29,7 +30,7 @@ export function LoginPage({ navigate }: { navigate: (r: AppRoute) => void }) {
       showToast(t('welcomeBack'), 'success');
       navigate('home');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Login failed.');
+      setError(formatFriendlyError(err, lang, 'Login failed.'));
     } finally {
       setSubmitting(false);
     }
@@ -43,7 +44,7 @@ export function LoginPage({ navigate }: { navigate: (r: AppRoute) => void }) {
       showToast(t('welcomeBack'), 'success');
       navigate('home');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Google Sign-In failed.');
+      setError(formatFriendlyError(err, lang, 'Google Sign-In failed.'));
     } finally {
       setSubmitting(false);
     }
@@ -58,7 +59,7 @@ export function LoginPage({ navigate }: { navigate: (r: AppRoute) => void }) {
       await sendReset(identifier);
       showToast(t('resetEmailSent'), 'success');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not send reset email.');
+      setError(formatFriendlyError(err, lang, 'Could not send reset email.'));
     }
   };
 
@@ -193,7 +194,7 @@ export function LoginPage({ navigate }: { navigate: (r: AppRoute) => void }) {
 
 export function RegisterPage({ navigate }: { navigate: (r: AppRoute) => void }) {
   const { registerApplicant } = useAuth();
-  const { t } = useLanguage();
+  const { lang, t } = useLanguage();
   const { showToast } = useToast();
 
   const [fullName, setFullName] = useState('');
@@ -264,7 +265,7 @@ export function RegisterPage({ navigate }: { navigate: (r: AppRoute) => void }) 
       showToast(t('applicationSubmitted'), 'success');
       navigate('home');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Registration failed.');
+      setError(formatFriendlyError(err, lang, 'Registration failed.'));
     } finally {
       setSubmitting(false);
     }
@@ -420,7 +421,7 @@ export function RegisterPage({ navigate }: { navigate: (r: AppRoute) => void }) 
 
 export function BootstrapAdminPage({ navigate }: { navigate: (r: AppRoute) => void }) {
   const { firebaseUser, bootstrapInitialized, refreshProfile, refreshSettings } = useAuth();
-  const { t } = useLanguage();
+  const { lang, t } = useLanguage();
   const { showToast } = useToast();
 
   const [fullName, setFullName] = useState(firebaseUser?.displayName || '');
@@ -479,7 +480,7 @@ export function BootstrapAdminPage({ navigate }: { navigate: (r: AppRoute) => vo
       showToast(t('bootstrapSuccess'), 'success');
       navigate('admin');
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Bootstrap failed', 'error');
+      showToast(formatFriendlyError(err, lang, 'Bootstrap failed.'), 'error');
     } finally {
       setSubmitting(false);
     }
@@ -538,14 +539,25 @@ export function BootstrapAdminPage({ navigate }: { navigate: (r: AppRoute) => vo
           placeholder="Established Year (e.g. 2024)"
           className="w-full min-h-[46px] px-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-sm"
         />
-        <input
-          type="number"
-          min="0"
-          value={monthlyFee}
-          onChange={(e) => setMonthlyFee(e.target.value)}
-          placeholder="Monthly Installment Fee (e.g. 500)"
-          className="w-full min-h-[46px] px-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-sm"
-        />
+        <div className="space-y-1">
+          <input
+            type="number"
+            min="0"
+            value={monthlyFee}
+            onChange={(e) => setMonthlyFee(e.target.value)}
+            placeholder={
+              lang === 'bn'
+                ? 'ডিফল্ট মাসিক চাঁদা (ঐচ্ছিক, সাধারণত ০ রাখুন)'
+                : 'Default Reference Rate (optional, usually leave 0)'
+            }
+            className="w-full min-h-[46px] px-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-sm"
+          />
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 px-1">
+            {lang === 'bn'
+              ? 'কোনো মাস স্বয়ংক্রিয়ভাবে বকেয়া হবে না। মিটিংয়ের পর অ্যাডমিন প্যানেল → কিস্তি সময়সূচি থেকে মাস নির্ধারণ করুন।'
+              : 'No month is auto-charged. Publish specific billing months later from Admin → Fee Rules.'}
+          </p>
+        </div>
         <button
           type="submit"
           disabled={submitting}

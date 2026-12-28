@@ -91,7 +91,24 @@ export async function downloadMemberIdCardPdf(
   doc.setFontSize(5);
   doc.text(org?.phone ? `Contact: ${org.phone}` : "Brotherhood'S Official Membership Card", 6, 49);
 
-  doc.save(`${user.memberId || 'member'}-id-card.pdf`);
+  savePdfFile(doc, `${user.memberId || 'member'}-id-card.pdf`);
+}
+
+function savePdfFile(doc: jsPDF, filename: string): void {
+  try {
+    const blob = doc.output('blob');
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    link.style.display = 'none';
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+  } catch {
+    doc.save(filename);
+  }
 }
 
 export function downloadReceiptPdf(
@@ -190,5 +207,5 @@ export function downloadReceiptPdf(
   doc.setFontSize(7.5);
   doc.text("This is a digitally generated receipt from Brotherhood'S.", 74, 194, { align: 'center' });
 
-  doc.save(`${receipt.receiptNumber}.pdf`);
+  savePdfFile(doc, `${receipt.receiptNumber}.pdf`);
 }

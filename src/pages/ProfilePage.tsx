@@ -28,6 +28,7 @@ import { PWAInstallButton } from '../components/PWAInstallButton';
 import { checkForRemoteUpdate } from '../services/updaterService';
 import { safeFileName, uploadFileToStorage } from '../services/storageService';
 import type { AppRoute, RemoteRelease } from '../types';
+import { formatFriendlyError } from '../utils/firestoreErrors';
 
 export function ProfilePage({
   navigate,
@@ -116,7 +117,7 @@ export function ProfilePage({
       showToast(t('profileUpdated'), 'success');
       setEditing(false);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Update failed.', 'error');
+      showToast(formatFriendlyError(err, lang, 'Update failed.'), 'error');
     } finally {
       setSaving(false);
     }
@@ -124,12 +125,17 @@ export function ProfilePage({
 
   const handleCheckUpdate = async () => {
     setCheckingUpdate(true);
-    const res = await checkForRemoteUpdate();
-    setCheckingUpdate(false);
-    if (res.hasUpdate && res.release) {
-      onUpdateFound(res.release);
-    } else {
-      showToast(`${t('upToDate')} (v${APP_VERSION_NAME})`, 'success');
+    try {
+      const res = await checkForRemoteUpdate();
+      if (res.hasUpdate && res.release) {
+        onUpdateFound(res.release);
+      } else {
+        showToast(`${t('upToDate')} (v${APP_VERSION_NAME})`, 'success');
+      }
+    } catch (err) {
+      showToast(formatFriendlyError(err, lang), 'error');
+    } finally {
+      setCheckingUpdate(false);
     }
   };
 
@@ -245,7 +251,7 @@ export function ProfilePage({
       {/* Edit Profile Sheet */}
       {editing && (
         <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-sm">
-          <form onSubmit={handleSaveProfile} className="w-full max-w-[460px] rounded-t-3xl sm:rounded-3xl bg-white dark:bg-slate-900 p-5 space-y-3.5 animate-sheet-up max-h-[90dvh] overflow-y-auto">
+          <form onSubmit={handleSaveProfile} className="w-full max-w-[460px] rounded-t-3xl sm:rounded-3xl bg-white dark:bg-slate-900 p-5 space-y-3.5 animate-sheet-up max-h-[90dvh] overflow-y-auto pb-safe">
             <div className="flex items-center justify-between">
               <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">{t('editProfile')}</h2>
               <button type="button" onClick={() => setEditing(false)} className="p-2"><X className="w-4 h-4" /></button>
