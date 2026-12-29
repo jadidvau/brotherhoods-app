@@ -169,6 +169,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       return;
     }
     const firestore = db;
+    let settled = false;
+    const markReady = () => {
+      if (!settled) {
+        settled = true;
+        setAuthReady(true);
+      }
+    };
+
+    // Hard 5-second fallback so the loading screen can never hang indefinitely
+    const bootTimeout = window.setTimeout(markReady, 5000);
 
     void loadBootstrapAndOrg();
 
@@ -180,29 +190,39 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       () => {}
     );
 
-    const unsubAuth = onAuthStateChanged(auth, async (user) => {
-      setFirebaseUser(user);
-      if (user) {
-        await Promise.all([loadUserProfile(user), loadPaymentSettings()]);
-        try {
-          await setDoc(
+    const unsubAuth = onAuthStateChanged(
+      auth,
+      async (user) => {
+        setFirebaseUser(user);
+        if (user) {
+          // Race profile/payment load against a 4.5s timeout so slow Firestore never locks the app
+          await Promise.race([
+            Promise.all([loadUserProfile(user), loadPaymentSettings()]),
+            new Promise<void>((resolve) => window.setTimeout(resolve, 4500)),
+          ]);
+          // Fire-and-forget presence update (never blocks authReady)
+          void setDoc(
             doc(firestore, 'presence', user.uid),
             { uid: user.uid, online: true, lastSeen: serverTimestamp() },
             { merge: true }
-          );
-        } catch {
-          // ignore non-fatal presence write
+          ).catch(() => {});
+        } else {
+          setProfile(null);
+          setIsAdminDoc(false);
+          setPaymentSettings(null);
+          setUnreadNotifications(0);
         }
-      } else {
-        setProfile(null);
-        setIsAdminDoc(false);
-        setPaymentSettings(null);
-        setUnreadNotifications(0);
+        window.clearTimeout(bootTimeout);
+        markReady();
+      },
+      () => {
+        window.clearTimeout(bootTimeout);
+        markReady();
       }
-      setAuthReady(true);
-    });
+    );
 
     return () => {
+      window.clearTimeout(bootTimeout);
       unsubOrg();
       unsubAuth();
     };

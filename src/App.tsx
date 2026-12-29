@@ -78,6 +78,12 @@ function AppShell() {
   const [developerOrigin, setDeveloperOrigin] = useState<AppRoute>('profile');
   const [unseenNoticesCount, setUnseenNoticesCount] = useState(0);
   const [pendingLoansCount, setPendingLoansCount] = useState(0);
+  const [bootFallbackReady, setBootFallbackReady] = useState(false);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => setBootFallbackReady(true), 5000);
+    return () => window.clearTimeout(timer);
+  }, []);
 
   const routeRef = useRef<AppRoute>(route);
   const tickerNoticeRef = useRef<NoticeItem | null>(tickerNotice);
@@ -188,15 +194,19 @@ function AppShell() {
     let cancelled = false;
 
     const init = async () => {
-      const initialTab = await chatHead.consumeOpenTab();
-      if (!cancelled) handleOpenTabIntent(initialTab);
-      const remove = await chatHead.addOpenTabListener((tab) => {
-        handleOpenTabIntent(tab);
-      });
-      if (cancelled) {
-        remove();
-      } else {
-        cleanupListener = remove;
+      try {
+        const initialTab = await chatHead.consumeOpenTab();
+        if (!cancelled) handleOpenTabIntent(initialTab);
+        const remove = await chatHead.addOpenTabListener((tab) => {
+          handleOpenTabIntent(tab);
+        });
+        if (cancelled) {
+          remove();
+        } else {
+          cleanupListener = remove;
+        }
+      } catch {
+        // ignore native ChatHead plugin errors so startup never hangs
       }
     };
     void init();
@@ -427,7 +437,7 @@ function AppShell() {
     return <FirebaseSetupScreen />;
   }
 
-  if (!authReady) {
+  if (!authReady && !bootFallbackReady) {
     return (
       <div className="min-h-dvh flex flex-col items-center justify-center gap-3 bg-emerald-950 text-amber-200 text-sm font-medium">
         <span className="w-7 h-7 rounded-full border-2 border-amber-300/30 border-t-amber-300 animate-spin" />

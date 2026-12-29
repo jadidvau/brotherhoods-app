@@ -1,4 +1,4 @@
-import { Capacitor, CapacitorHttp, registerPlugin, type PluginListenerHandle } from '@capacitor/core';
+import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core';
 import { Directory, Filesystem } from '@capacitor/filesystem';
 import { APP_VERSION_CODE, APP_VERSION_NAME } from '../config/appVersion';
 import type { RemoteRelease } from '../types';
@@ -208,29 +208,6 @@ function toShortError(err: unknown): string {
 }
 
 async function fetchJsonManifest(url: string): Promise<LatestManifestResponse> {
-  if (Capacitor.isNativePlatform()) {
-    const res = await CapacitorHttp.get({
-      url,
-      headers: {
-        Accept: 'application/json',
-        'Cache-Control': 'no-cache',
-      },
-      connectTimeout: REQUEST_TIMEOUT_MS,
-      readTimeout: REQUEST_TIMEOUT_MS,
-      responseType: 'text',
-    });
-    if (res.status < 200 || res.status >= 300) {
-      throw new Error(`HTTP ${res.status}`);
-    }
-    if (res.data && typeof res.data === 'object') {
-      return res.data as LatestManifestResponse;
-    }
-    if (typeof res.data === 'string' && res.data.trim()) {
-      return JSON.parse(res.data) as LatestManifestResponse;
-    }
-    throw new Error('Invalid JSON');
-  }
-
   const controller = new AbortController();
   const timeout = window.setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
   try {
