@@ -16,7 +16,7 @@ import { FloatingChatBubble } from './components/FloatingChatBubble';
 import { NoticeDetailModal } from './components/NoticeDetailModal';
 import { OfflineBanner } from './components/PWAInstallButton';
 import { UpdateModal } from './components/UpdateModal';
-import { checkForRemoteUpdate } from './services/updaterService';
+import { checkForRemoteUpdate, type UpdateCheckResult } from './services/updaterService';
 import type { AppRoute, NoticeItem, RemoteRelease } from './types';
 
 import { FirebaseSetupScreen } from './pages/FirebaseSetupScreen';
@@ -65,6 +65,7 @@ function AppShell() {
     }
   });
   const [availableRelease, setAvailableRelease] = useState<RemoteRelease | null>(null);
+  const [lastUpdateCheck, setLastUpdateCheck] = useState<UpdateCheckResult | null>(null);
   const [hasActiveTicker, setHasActiveTicker] = useState(false);
   const [tickerNotice, setTickerNotice] = useState<NoticeItem | null>(null);
   const [developerOrigin, setDeveloperOrigin] = useState<AppRoute>('profile');
@@ -178,7 +179,9 @@ function AppShell() {
     let cancelled = false;
     const check = async () => {
       const res = await checkForRemoteUpdate();
-      if (!cancelled && res.hasUpdate && res.release) {
+      if (cancelled) return;
+      setLastUpdateCheck(res);
+      if (res.hasUpdate && res.release) {
         setAvailableRelease(res.release);
       }
     };
@@ -240,7 +243,14 @@ function AppShell() {
       case 'notices':
         return <NoticesPage navigate={navigate} hasActiveTicker={hasActiveTicker} />;
       case 'profile':
-        return <ProfilePage navigate={navigate} onUpdateFound={(rel) => setAvailableRelease(rel)} />;
+        return (
+          <ProfilePage
+            navigate={navigate}
+            onUpdateFound={(rel) => setAvailableRelease(rel)}
+            initialUpdateCheck={lastUpdateCheck}
+            onUpdateCheckResult={setLastUpdateCheck}
+          />
+        );
       case 'events':
         return <EventsPage navigate={navigate} hasActiveTicker={hasActiveTicker} />;
       case 'blood':

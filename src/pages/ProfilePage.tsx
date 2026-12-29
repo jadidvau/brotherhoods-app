@@ -23,7 +23,7 @@ import {
 } from 'lucide-react';
 import { doc, serverTimestamp, updateDoc } from 'firebase/firestore';
 import { db } from '../config/firebase';
-import { APP_VERSION_NAME } from '../config/appVersion';
+import { APP_VERSION_CODE, APP_VERSION_NAME } from '../config/appVersion';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import { useTheme } from '../context/ThemeContext';
@@ -34,7 +34,7 @@ import { EConsentProofModal } from '../components/EConsent';
 import { EmptyState } from '../components/EmptyState';
 import { PWAInstallButton } from '../components/PWAInstallButton';
 import { WhatsAppHelpButton } from '../components/WhatsAppHelpButton';
-import { checkForRemoteUpdate } from '../services/updaterService';
+import { checkForRemoteUpdate, type UpdateCheckResult } from '../services/updaterService';
 import { safeFileName, uploadFileToStorage } from '../services/storageService';
 import type { AppRoute, BloodGroup, RemoteRelease } from '../types';
 import {
@@ -56,9 +56,13 @@ import { formatFriendlyError } from '../utils/firestoreErrors';
 export function ProfilePage({
   navigate,
   onUpdateFound,
+  initialUpdateCheck = null,
+  onUpdateCheckResult,
 }: {
   navigate: (r: AppRoute) => void;
   onUpdateFound: (release: RemoteRelease) => void;
+  initialUpdateCheck?: UpdateCheckResult | null;
+  onUpdateCheckResult?: (res: UpdateCheckResult) => void;
 }) {
   const { firebaseUser, profile, isAdmin, orgSettings, refreshProfile, savePreferences, logout } = useAuth();
   const { lang, toggleLang, t } = useLanguage();
@@ -79,9 +83,16 @@ export function ProfilePage({
   const [photoPreview, setPhotoPreview] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updateCheck, setUpdateCheck] = useState<UpdateCheckResult | null>(initialUpdateCheck);
   const [bubbleEnabled, setBubbleEnabled] = useState(() => getChatBubbleEnabled());
   const [bubbleAlerts, setBubbleAlerts] = useState(() => getChatBubbleAlertsEnabled());
   const [notifPerm, setNotifPerm] = useState(() => getWebNotificationPermission());
+
+  useEffect(() => {
+    if (initialUpdateCheck) {
+      setUpdateCheck(initialUpdateCheck);
+    }
+  }, [initialUpdateCheck]);
 
   useEffect(() => {
     if (!photoFile) {
@@ -213,17 +224,48 @@ export function ProfilePage({
     setCheckingUpdate(true);
     try {
       const res = await checkForRemoteUpdate();
-      if (res.hasUpdate && res.release) {
+      setUpdateCheck(res);
+      onUpdateCheckResult?.(res);
+      if (res.status === 'error') {
+        showToast(t('couldNotCheckUpdates'), 'error');
+      } else if (res.hasUpdate && res.release) {
         onUpdateFound(res.release);
       } else {
-        showToast(`${t('upToDate')} (v${APP_VERSION_NAME})`, 'success');
+        const suffix = res.latestLabel ? ` · ${res.latestLabel}` : ` (v${APP_VERSION_NAME}-${APP_VERSION_CODE})`;
+        showToast(`${t('upToDate')}${suffix}`, 'success');
       }
-    } catch (err) {
-      showToast(formatFriendlyError(err, lang), 'error');
+    } catch {
+      const failed: UpdateCheckResult = {
+        status: 'error',
+        hasUpdate: false,
+        release: null,
+        error: 'Could not check for updates',
+      };
+      setUpdateCheck(failed);
+      onUpdateCheckResult?.(failed);
+      showToast(t('couldNotCheckUpdates'), 'error');
     } finally {
       setCheckingUpdate(false);
     }
   };
+
+  const formatDetectedUpdateLine = (): string | null => {
+    if (!updateCheck) return null;
+    if (updateCheck.status === 'error') return t('couldNotCheckUpdates');
+    if (updateCheck.release) {
+      const src =
+        updateCheck.source === 'github'
+          ? t('updateSourceGithub')
+          : updateCheck.source === 'admin'
+            ? t('updateSourceAdmin')
+            : '';
+      const tag = `v${updateCheck.release.versionName}${updateCheck.release.versionCode > 0 ? `-${updateCheck.release.versionCode}` : ''}`;
+      return `${t('latestVersion')}: ${tag}${src ? ` (${src})` : ''}`;
+    }
+    if (updateCheck.status === 'up_to_date') return t('upToDate');
+    return null;
+  };
+  const updateSubLabel = formatDetectedUpdateLine();
 
   const handleLangSwitch = () => {
     const next = toggleLang();
@@ -346,9 +388,29 @@ export function ProfilePage({
             <span className={`block w-5 h-5 rounded-full bg-white shadow transition-transform ${bubbleAlerts ? 'translate-x-4' : 'translate-x-0'}`} />
           </span>
         </button>
-        <button onClick={() => void handleCheckUpdate()} className="w-full min-h-[52px] px-4 flex items-center justify-between text-sm text-slate-800 dark:text-slate-200">
-          <span className="flex items-center gap-3"><DownloadCloud className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />{t('checkForUpdates')}</span>
-          <span className="text-xs font-mono-data text-slate-500 dark:text-slate-400">{checkingUpdate ? '...' : `v${APP_VERSION_NAME}`}</span>
+        <button onClick={() => void handleCheckUpdate()} className="w-full min-h-[56px] px-4 py-2 flex items-center justify-between gap-3 text-left text-sm text-slate-800 dark:text-slate-200">
+          <span className="flex items-center gap-3 min-w-0">
+            <DownloadCloud className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
+            <span className="min-w-0">
+              <span className="block">{t('checkForUpdates')}</span>
+              {updateSubLabel && (
+                <span
+                  className={`block text-[11px] truncate ${
+                    updateCheck?.status === 'error'
+                      ? 'text-rose-600 dark:text-rose-400'
+                      : updateCheck?.hasUpdate
+                        ? 'text-amber-700 dark:text-amber-300 font-semibold'
+                        : 'text-slate-500 dark:text-slate-400'
+                  }`}
+                >
+                  {updateSubLabel}
+                </span>
+              )}
+            </span>
+          </span>
+          <span className="text-xs font-mono-data text-slate-500 dark:text-slate-400 shrink-0">
+            {checkingUpdate ? '...' : `v${APP_VERSION_NAME}-${APP_VERSION_CODE}`}
+          </span>
         </button>
         <WhatsAppHelpButton variant="menu" whatsappNumber={orgSettings?.supportWhatsapp || orgSettings?.phone} />
         <button onClick={() => navigate('developer')} className="w-full min-h-[52px] px-4 flex items-center justify-between text-sm text-slate-800 dark:text-slate-200">

@@ -464,6 +464,9 @@ export const translations = {
     sendingLocation: 'Getting your GPS location...',
     androidOverlayPrompt: 'For floating heads over other apps on Android, allow "Display over other apps" below.',
     tapToSkip: 'Tap anywhere to continue',
+    couldNotCheckUpdates: 'Could not check for updates',
+    updateSourceGithub: 'GitHub',
+    updateSourceAdmin: 'Admin',
   },
   bn: {
     appName: "Brotherhood'S",
@@ -930,6 +933,9 @@ export const translations = {
     sendingLocation: 'আপনার GPS লোকেশন নেওয়া হচ্ছে...',
     androidOverlayPrompt: 'অন্যান্য অ্যাপের ওপর চ্যাট হেড দেখতে নিচে "Display over other apps" চালু করুন।',
     tapToSkip: 'চালিয়ে যেতে ট্যাপ করুন',
+    couldNotCheckUpdates: 'আপডেট যাচাই করা যায়নি',
+    updateSourceGithub: 'GitHub',
+    updateSourceAdmin: 'অ্যাডমিন',
   },
 } as const;
 

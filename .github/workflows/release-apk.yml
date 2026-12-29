@@ -39,19 +39,26 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Extract app version from src/config/appVersion.ts
+      - name: Extract app version from package.json
         id: app_ver
         env:
           INPUT_VERSION_NAME: ${{ github.event.inputs.version_name }}
         run: |
+          PKG_VERSION=$(node -p "require('./package.json').version")
+          VERSION_CODE=$(node -p "require('./package.json').versionCode")
           if [ -n "$INPUT_VERSION_NAME" ]; then
-            VERSION_NAME="$INPUT_VERSION_NAME"
+            VERSION_NAME="${INPUT_VERSION_NAME#v}"
+            node -e "
+              const fs = require('fs');
+              const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+              pkg.version = process.env.NEW_VER;
+              fs.writeFileSync('package.json', JSON.stringify(pkg, null, 2) + '\n');
+            " NEW_VER="$VERSION_NAME"
           else
-            VERSION_NAME=$(grep -oP "APP_VERSION_NAME\s*=\s*['\"]\K[^'\"]+" src/config/appVersion.ts)
+            VERSION_NAME="$PKG_VERSION"
           fi
-          VERSION_CODE=$(grep -oP "APP_VERSION_CODE\s*=\s*\K[0-9]+" src/config/appVersion.ts)
-          if [ -z "$VERSION_NAME" ] || [ -z "$VERSION_CODE" ]; then
-            echo "::error::Could not extract APP_VERSION_NAME or APP_VERSION_CODE from src/config/appVersion.ts"
+          if [ -z "$VERSION_NAME" ] || [ -z "$VERSION_CODE" ] || [ "$VERSION_CODE" = "undefined" ]; then
+            echo "::error::Could not extract version or versionCode from package.json"
             exit 1
           fi
           RELEASE_TAG="v${VERSION_NAME}-${VERSION_CODE}"
@@ -237,8 +244,9 @@ jobs:
 
       - name: Patch Android versionName & versionCode
         run: |
-          sed -i "s/versionCode [0-9]\+/versionCode ${{ steps.app_ver.outputs.version_code }}/g" android/app/build.gradle
-          sed -i "s/versionName \"[^\"]*\"/versionName \"${{ steps.app_ver.outputs.version_name }}\"/g" android/app/build.gradle
+          sed -i "s/^\(\s*versionCode\s\+\)[0-9]\+/\1${{ steps.app_ver.outputs.version_code }}/g" android/app/build.gradle
+          sed -i "s/^\(\s*versionName\s\+\)\"[^\"]*\"/\1\"${{ steps.app_ver.outputs.version_name }}\"/g" android/app/build.gradle
+          grep -E "^\s*(versionCode|versionName)" android/app/build.gradle
 
       - name: Build APK (Permanent Signed Release or Debug fallback)
         id: build_apk

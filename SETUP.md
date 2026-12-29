@@ -55,7 +55,7 @@ Add these under **GitHub Repo → Settings → Secrets and variables → Actions
 - `ANDROID_KEY_PASSWORD`
 
 ### Shipping a New Release
-1. Increment `APP_VERSION_NAME` and `APP_VERSION_CODE` in `src/config/appVersion.ts`.
+1. Increment `version` and `versionCode` in `package.json`.
 2. Push a Git tag (e.g., `git tag v1.0.1 && git push --tags`) or run the **Build & Release Android APK** workflow manually.
 3. Copy the published GitHub Release direct APK URL.
 4. In the app, go to **Admin Panel → APK (Release Manager)** and publish `versionName`, `versionCode`, `apkDownloadUrl`, and bilingual release notes to Firestore `app_config/latest_release`.

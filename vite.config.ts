@@ -6,11 +6,24 @@ import {defineConfig} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
 
 export default defineConfig(() => {
+  const pkgPath = path.resolve(import.meta.dirname, 'package.json');
+  const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf-8')) as {
+    version: string;
+    versionCode?: number;
+  };
+  const appVersion = String(pkg.version || '1.0.0');
+  const appVersionCode = Number(pkg.versionCode) || 1;
+
   return {
+    define: {
+      __APP_VERSION__: JSON.stringify(appVersion),
+      __APP_VERSION_CODE__: JSON.stringify(appVersionCode),
+    },
     plugins: [
       react(),
       tailwindcss(),
       VitePWA({
+        injectRegister: false,
         registerType: 'autoUpdate',
         includeAssets: ['icon.svg', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png'],
         manifest: {
