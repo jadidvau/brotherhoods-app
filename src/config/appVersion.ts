@@ -1,5 +1,5 @@
-export const APP_VERSION_NAME = '1.3.1';
-export const APP_VERSION_CODE = 7;
+export const APP_VERSION_NAME = '1.4.0';
+export const APP_VERSION_CODE = 8;
 export const RELEASE_CHANNEL = 'stable';
 export const OFFICIAL_GROUP_ID = 'brotherhoods-official';
 export const DEFAULT_BRAND_NAME = "Brotherhood'S";

@@ -66,6 +66,10 @@ function getPreviewSnippet(msg: ChatMessage, lang: 'en' | 'bn'): string {
   if (msg.deleted) return lang === 'bn' ? 'বার্তাটি মুছে ফেলা হয়েছে' : 'Message deleted';
   if (msg.type === 'image') return lang === 'bn' ? '📷 একটি ছবি পাঠিয়েছেন' : '📷 Sent a photo';
   if (msg.type === 'voice') return lang === 'bn' ? '🎤 ভয়েস মেসেজ' : '🎤 Voice message';
+  if (msg.type === 'file') return `📎 ${msg.fileName || (lang === 'bn' ? 'ফাইল পাঠিয়েছেন' : 'Sent a file')}`;
+  if (msg.type === 'location') return `📍 ${msg.location?.label || (lang === 'bn' ? 'লোকেশন শেয়ার করেছেন' : 'Shared location')}`;
+  if (msg.type === 'poll') return `📊 ${msg.metaTitle || (lang === 'bn' ? 'নতুন পোল' : 'Shared a poll')}`;
+  if (msg.type === 'event') return `📅 ${msg.metaTitle || (lang === 'bn' ? 'ইভেন্ট' : 'Shared an event')}`;
   const raw = (msg.text || '').trim();
   return raw.length > 48 ? `${raw.slice(0, 48)}…` : raw;
 }
@@ -610,7 +614,7 @@ export function FloatingChatBubble({ currentRoute, navigate }: FloatingChatBubbl
                               key={emoji}
                               type="button"
                               onClick={() => void toggleReaction(msg, emoji)}
-                              className={`px-1.5 py-0.5 rounded-full text-[10px] border inline-flex items-center gap-0.5 ${
+                              className={`animate-reaction-pop px-1.5 py-0.5 rounded-full text-[10px] border inline-flex items-center gap-0.5 ${
                                 users.includes(firebaseUser.uid)
                                   ? 'bg-emerald-100 border-emerald-400 text-emerald-900 dark:bg-emerald-950 dark:border-emerald-700 dark:text-emerald-200'
                                   : 'bg-white border-slate-200 text-slate-700 dark:bg-slate-800 dark:border-slate-700 dark:text-slate-300'

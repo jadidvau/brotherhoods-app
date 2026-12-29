@@ -112,7 +112,7 @@ export function PollsPage({
     if (!db || !firebaseUser?.uid || !poll.id || poll.status !== 'active') return;
     const firestore = db;
     if (poll.deadlineAt && new Date(poll.deadlineAt).getTime() < Date.now()) {
-      showToast('This poll deadline has passed.', 'error');
+      showToast(t('pollDeadlinePassed'), 'error');
       return;
     }
 
@@ -168,7 +168,7 @@ export function PollsPage({
     if (!db || !firebaseUser?.uid) return;
     const validOptions = optionInputs.map((s) => s.trim()).filter(Boolean);
     if (validOptions.length < 2) {
-      showToast('Add at least 2 options.', 'error');
+      showToast(t('pollMinOptions'), 'error');
       return;
     }
     setCreating(true);
@@ -192,7 +192,7 @@ export function PollsPage({
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
-      showToast('Poll published.', 'success');
+      showToast(t('pollPublished'), 'success');
       setShowCreate(false);
       setQuestionEn('');
       setQuestionBn('');

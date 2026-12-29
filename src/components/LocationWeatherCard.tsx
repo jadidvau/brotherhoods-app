@@ -88,7 +88,7 @@ export function LocationWeatherCard() {
   const requestGPS = () => {
     setShowRationale(false);
     if (!navigator.geolocation) {
-      showToast('Geolocation is not supported on this device.', 'error');
+      showToast(t('geolocationUnsupported'), 'error');
       return;
     }
     setLoading(true);
@@ -100,7 +100,7 @@ export function LocationWeatherCard() {
       },
       () => {
         setLoading(false);
-        showToast('Location permission denied. You can enter your area manually.', 'info');
+        showToast(t('locationPermissionDenied'), 'info');
       },
       { enableHighAccuracy: false, timeout: 10000 }
     );
@@ -120,7 +120,7 @@ export function LocationWeatherCard() {
       };
       const match = data.results?.[0];
       if (!match) {
-        showToast('Area not found. Try a nearby city name.', 'error');
+        showToast(t('areaNotFound'), 'error');
         setLoading(false);
         return;
       }
@@ -129,7 +129,7 @@ export function LocationWeatherCard() {
       setManualArea('');
     } catch {
       setLoading(false);
-      showToast('Could not resolve city name.', 'error');
+      showToast(t('cityResolveError'), 'error');
     }
   };
 

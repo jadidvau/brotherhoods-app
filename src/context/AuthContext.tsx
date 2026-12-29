@@ -29,11 +29,12 @@ import type {
   Language,
   OrganizationSettings,
   PaymentMethodsSettings,
+  ThemeMode,
   UserProfile,
 } from '../types';
 import { isAdminRole, mobileToAuthEmail, normalizeMobile } from '../utils/format';
-import { useLanguage } from './LanguageContext';
-import { useTheme } from './ThemeContext';
+import { LANG_STORAGE_KEY, useLanguage } from './LanguageContext';
+import { THEME_STORAGE_KEY, useTheme } from './ThemeContext';
 
 interface RegisterPayload {
   fullName: string;
@@ -66,6 +67,7 @@ interface AuthContextValue {
   completeGoogleRegistration: (consentAccepted: boolean, consentLanguage: Language) => Promise<void>;
   registerApplicant: (payload: RegisterPayload) => Promise<User>;
   sendReset: (emailOrMobile: string) => Promise<void>;
+  savePreferences: (prefs: { lang?: Language; theme?: ThemeMode }) => Promise<void>;
   logout: () => Promise<void>;
 }
 
@@ -88,6 +90,7 @@ const AuthContext = createContext<AuthContextValue>({
     throw new Error('Auth not ready');
   },
   sendReset: async () => {},
+  savePreferences: async () => {},
   logout: async () => {},
 });
 
@@ -140,8 +143,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         if (uSnap.exists()) {
           const data = uSnap.data() as UserProfile;
           setProfile(data);
-          if (data.preferences?.lang) setLang(data.preferences.lang);
-          if (data.preferences?.theme) setTheme(data.preferences.theme);
+          let hasLocalLang = false;
+          let hasLocalTheme = false;
+          try {
+            hasLocalLang = localStorage.getItem(LANG_STORAGE_KEY) === 'en' || localStorage.getItem(LANG_STORAGE_KEY) === 'bn';
+            hasLocalTheme = localStorage.getItem(THEME_STORAGE_KEY) === 'light' || localStorage.getItem(THEME_STORAGE_KEY) === 'dark';
+          } catch {
+            // ignore storage errors
+          }
+          if (!hasLocalLang && data.preferences?.lang) setLang(data.preferences.lang);
+          if (!hasLocalTheme && data.preferences?.theme) setTheme(data.preferences.theme);
         } else {
           setProfile(null);
         }
@@ -396,6 +407,27 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     await signOut(auth);
   };
 
+  const savePreferences = useCallback(
+    async (prefs: { lang?: Language; theme?: ThemeMode }) => {
+      if (!db || !auth?.currentUser) return;
+      const uid = auth.currentUser.uid;
+      try {
+        const nextPrefs = {
+          lang: prefs.lang ?? (profile?.preferences?.lang || 'en'),
+          theme: prefs.theme ?? (profile?.preferences?.theme || 'light'),
+        };
+        await updateDoc(doc(db, 'users', uid), {
+          preferences: nextPrefs,
+          updatedAt: serverTimestamp(),
+        });
+        setProfile((prev) => (prev ? { ...prev, preferences: nextPrefs } : prev));
+      } catch {
+        // non-fatal; localStorage already updated
+      }
+    },
+    [profile?.preferences?.lang, profile?.preferences?.theme]
+  );
+
   return (
     <AuthContext.Provider
       value={{
@@ -421,6 +453,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         completeGoogleRegistration,
         registerApplicant,
         sendReset,
+        savePreferences,
         logout,
       }}
     >

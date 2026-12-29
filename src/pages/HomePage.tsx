@@ -46,6 +46,7 @@ import type {
 } from '../types';
 import { formatCurrency, formatDate, toLocalDigits } from '../utils/format';
 import { computeMemberInstallmentSummary } from '../utils/installmentUtils';
+import { getNoticeBody, getNoticeTitle } from '../utils/noticeUtils';
 
 export function HomePage({ navigate }: { navigate: (r: AppRoute) => void }) {
   const {
@@ -56,6 +57,7 @@ export function HomePage({ navigate }: { navigate: (r: AppRoute) => void }) {
     bootstrapInitialized,
     orgSettings,
     unreadNotifications,
+    savePreferences,
   } = useAuth();
   const { lang, toggleLang, t } = useLanguage();
   const { theme, toggleTheme } = useTheme();
@@ -182,15 +184,21 @@ export function HomePage({ navigate }: { navigate: (r: AppRoute) => void }) {
 
           <div className="flex items-center gap-1.5 shrink-0">
             <button
-              onClick={toggleLang}
-              className="min-h-[36px] px-2.5 rounded-xl bg-white/12 hover:bg-white/20 text-xs font-semibold transition-colors"
+              onClick={() => {
+                const next = toggleLang();
+                if (firebaseUser) void savePreferences({ lang: next });
+              }}
+              className="min-h-[36px] px-2.5 rounded-xl bg-white/12 hover:bg-white/20 text-xs font-semibold transition-colors press-spring"
               aria-label="Toggle language"
             >
               {lang === 'en' ? 'বাংলা' : 'EN'}
             </button>
             <button
-              onClick={toggleTheme}
-              className="w-9 h-9 rounded-xl bg-white/12 hover:bg-white/20 flex items-center justify-center transition-colors"
+              onClick={() => {
+                const next = toggleTheme();
+                if (firebaseUser) void savePreferences({ theme: next });
+              }}
+              className="w-9 h-9 rounded-xl bg-white/12 hover:bg-white/20 flex items-center justify-center transition-colors press-spring"
               aria-label="Toggle theme"
             >
               {theme === 'dark' ? <Sun className="w-4 h-4 text-amber-300" /> : <Moon className="w-4 h-4" />}
@@ -402,10 +410,10 @@ export function HomePage({ navigate }: { navigate: (r: AppRoute) => void }) {
                     </span>
                   </div>
                   <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100 line-clamp-1">
-                    {lang === 'bn' ? notice.titleBn || notice.title : notice.title}
+                    {getNoticeTitle(notice, lang)}
                   </h3>
                   <p className="mt-1 text-xs text-slate-600 dark:text-slate-400 line-clamp-2">
-                    {lang === 'bn' ? notice.bodyBn || notice.body : notice.body}
+                    {getNoticeBody(notice, lang)}
                   </p>
                 </button>
               ))}

@@ -153,7 +153,7 @@ export function LedgerPage({ navigate }: { navigate: (r: AppRoute) => void }) {
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
-      showToast('Ledger entry saved.', 'success');
+      showToast(t('ledgerSaved'), 'success');
       setShowAdd(false);
       setTitle('');
       setTitleBn('');

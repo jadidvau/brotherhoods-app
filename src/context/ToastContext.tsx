@@ -21,16 +21,53 @@ let counter = 1;
 
 export function ToastProvider({ children }: { children: React.ReactNode }) {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const timersRef = React.useRef<Map<number, number>>(new Map());
+  const recentRef = React.useRef<Map<string, number>>(new Map());
 
-  const showToast = useCallback((message: string, kind: ToastKind = 'info') => {
-    const id = counter++;
-    setToasts((prev) => [...prev.slice(-2), { id, message, kind }]);
-    window.setTimeout(() => {
+  const scheduleDismiss = useCallback((id: number) => {
+    const existing = timersRef.current.get(id);
+    if (existing) window.clearTimeout(existing);
+    const timer = window.setTimeout(() => {
       setToasts((prev) => prev.filter((item) => item.id !== id));
+      timersRef.current.delete(id);
     }, 3400);
+    timersRef.current.set(id, timer);
   }, []);
 
+  const showToast = useCallback(
+    (message: string, kind: ToastKind = 'info') => {
+      const normalized = message.trim();
+      if (!normalized) return;
+      const key = `${kind}::${normalized}`;
+      const now = Date.now();
+      const lastShown = recentRef.current.get(key) ?? 0;
+
+      // Prevent rapid duplicate stacks of the exact same message
+      if (now - lastShown < 2500) {
+        return;
+      }
+      recentRef.current.set(key, now);
+
+      setToasts((prev) => {
+        const existingItem = prev.find((item) => item.kind === kind && item.message === normalized);
+        if (existingItem) {
+          scheduleDismiss(existingItem.id);
+          return prev;
+        }
+        const id = counter++;
+        scheduleDismiss(id);
+        return [...prev.slice(-2), { id, message: normalized, kind }];
+      });
+    },
+    [scheduleDismiss]
+  );
+
   const dismiss = (id: number) => {
+    const existing = timersRef.current.get(id);
+    if (existing) {
+      window.clearTimeout(existing);
+      timersRef.current.delete(id);
+    }
     setToasts((prev) => prev.filter((item) => item.id !== id));
   };
 

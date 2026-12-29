@@ -306,7 +306,20 @@ function AppShell() {
             aria-label="Primary"
             className="fixed bottom-0 left-1/2 -translate-x-1/2 w-full max-w-[480px] z-40 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 pb-safe"
           >
-            <div className="grid grid-cols-5 h-16 items-center">
+            <div className="relative grid grid-cols-5 h-16 items-center">
+              {(() => {
+                const activeIdx = navItems.findIndex((item) => item.id === route);
+                if (activeIdx < 0) return null;
+                return (
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute top-0 left-0 h-[3px] w-1/5 flex justify-center transition-transform duration-300 ease-out"
+                    style={{ transform: `translateX(${activeIdx * 100}%)` }}
+                  >
+                    <span className="h-full w-10 rounded-b-full bg-gradient-to-r from-emerald-700 via-amber-400 to-emerald-700 dark:from-emerald-400 dark:via-amber-300 dark:to-emerald-400" />
+                  </span>
+                );
+              })()}
               {navItems.map((item) => {
                 const Icon = item.icon;
                 const active = route === item.id;
@@ -314,13 +327,16 @@ function AppShell() {
                   <button
                     key={item.id}
                     onClick={() => navigate(item.id)}
-                    className={`flex flex-col items-center justify-center gap-0.5 min-h-[48px] transition-all active:scale-95 ${
+                    className={`flex flex-col items-center justify-center gap-0.5 min-h-[48px] transition-all duration-200 active:scale-95 ${
                       active
                         ? 'text-emerald-800 dark:text-emerald-400'
                         : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
                     }`}
                   >
-                    <Icon className="w-5 h-5" strokeWidth={active ? 2.4 : 1.9} />
+                    <Icon
+                      className={`w-5 h-5 transition-transform duration-200 ${active ? '-translate-y-0.5' : ''}`}
+                      strokeWidth={active ? 2.4 : 1.9}
+                    />
                     <span className={`text-[10px] whitespace-nowrap ${active ? 'font-bold' : 'font-medium'}`}>
                       {item.label}
                     </span>

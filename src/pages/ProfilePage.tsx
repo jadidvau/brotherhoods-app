@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   BellRing,
   Calendar,
@@ -16,6 +16,7 @@ import {
   Receipt,
   Shield,
   Sun,
+  Upload,
   Volume2,
   Wallet,
   X,
@@ -27,6 +28,7 @@ import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import { useTheme } from '../context/ThemeContext';
 import { useToast } from '../context/ToastContext';
+import { Avatar } from '../components/Avatar';
 import { DigitalIdCard } from '../components/DigitalIdCard';
 import { EConsentProofModal } from '../components/EConsent';
 import { EmptyState } from '../components/EmptyState';
@@ -34,13 +36,14 @@ import { PWAInstallButton } from '../components/PWAInstallButton';
 import { WhatsAppHelpButton } from '../components/WhatsAppHelpButton';
 import { checkForRemoteUpdate } from '../services/updaterService';
 import { safeFileName, uploadFileToStorage } from '../services/storageService';
-import type { AppRoute, RemoteRelease } from '../types';
+import type { AppRoute, BloodGroup, RemoteRelease } from '../types';
 import {
   getChatBubbleAlertsEnabled,
   getChatBubbleEnabled,
   setChatBubbleAlertsEnabled,
   setChatBubbleEnabled,
 } from '../utils/chatPreferences';
+import { BLOOD_GROUPS, normalizeMobile } from '../utils/format';
 import {
   getWebNotificationPermission,
   isAndroidNative,
@@ -57,7 +60,7 @@ export function ProfilePage({
   navigate: (r: AppRoute) => void;
   onUpdateFound: (release: RemoteRelease) => void;
 }) {
-  const { firebaseUser, profile, isAdmin, orgSettings, refreshProfile, logout } = useAuth();
+  const { firebaseUser, profile, isAdmin, orgSettings, refreshProfile, savePreferences, logout } = useAuth();
   const { lang, toggleLang, t } = useLanguage();
   const { theme, toggleTheme } = useTheme();
   const { showToast } = useToast();
@@ -65,16 +68,30 @@ export function ProfilePage({
   const [editing, setEditing] = useState(false);
   const [showConsent, setShowConsent] = useState(false);
   const [fullName, setFullName] = useState(profile?.fullName || '');
+  const [mobile, setMobile] = useState(profile?.mobile || '');
+  const [bloodGroup, setBloodGroup] = useState<BloodGroup>(profile?.bloodGroup || 'O+');
   const [presentAddress, setPresentAddress] = useState(profile?.presentAddress || '');
+  const [bio, setBio] = useState(profile?.bio || '');
   const [bloodAvailable, setBloodAvailable] = useState(profile?.bloodDonation?.available ?? false);
   const [lastDonatedDate, setLastDonatedDate] = useState(profile?.bloodDonation?.lastDonatedDate || '');
   const [sharePhonePublic, setSharePhonePublic] = useState(profile?.bloodDonation?.sharePhonePublic ?? false);
   const [photoFile, setPhotoFile] = useState<File | null>(null);
+  const [photoPreview, setPhotoPreview] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [bubbleEnabled, setBubbleEnabled] = useState(() => getChatBubbleEnabled());
   const [bubbleAlerts, setBubbleAlerts] = useState(() => getChatBubbleAlertsEnabled());
   const [notifPerm, setNotifPerm] = useState(() => getWebNotificationPermission());
+
+  useEffect(() => {
+    if (!photoFile) {
+      setPhotoPreview(null);
+      return;
+    }
+    const url = URL.createObjectURL(photoFile);
+    setPhotoPreview(url);
+    return () => URL.revokeObjectURL(url);
+  }, [photoFile]);
 
   const handleToggleBubble = () => {
     const next = !bubbleEnabled;
@@ -107,16 +124,16 @@ export function ProfilePage({
           onAction={() => navigate('login')}
         />
         <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800 overflow-hidden">
-          <button onClick={toggleLang} className="w-full min-h-[52px] px-4 flex items-center justify-between text-sm">
+          <button onClick={() => toggleLang()} className="w-full min-h-[52px] px-4 flex items-center justify-between text-sm text-slate-800 dark:text-slate-200">
             <span className="flex items-center gap-3"><Globe className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />{t('languageSetting')}</span>
-            <span className="text-xs font-semibold text-slate-500">{lang === 'en' ? 'English' : 'বাংলা'}</span>
+            <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">{lang === 'en' ? 'English' : 'বাংলা'}</span>
           </button>
-          <button onClick={toggleTheme} className="w-full min-h-[52px] px-4 flex items-center justify-between text-sm">
+          <button onClick={() => toggleTheme()} className="w-full min-h-[52px] px-4 flex items-center justify-between text-sm text-slate-800 dark:text-slate-200">
             <span className="flex items-center gap-3">
               {theme === 'dark' ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4 text-slate-600" />}
               {t('themeSetting')}
             </span>
-            <span className="text-xs font-semibold text-slate-500">{theme === 'dark' ? t('darkMode') : t('lightMode')}</span>
+            <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">{theme === 'dark' ? t('darkMode') : t('lightMode')}</span>
           </button>
           <WhatsAppHelpButton variant="menu" whatsappNumber={orgSettings?.supportWhatsapp || orgSettings?.phone} />
         </div>
@@ -124,6 +141,19 @@ export function ProfilePage({
       </div>
     );
   }
+
+  const openEditModal = () => {
+    setFullName(profile.fullName || '');
+    setMobile(profile.mobile || '');
+    setBloodGroup(profile.bloodGroup || 'O+');
+    setPresentAddress(profile.presentAddress || '');
+    setBio(profile.bio || '');
+    setBloodAvailable(profile.bloodDonation?.available ?? false);
+    setLastDonatedDate(profile.bloodDonation?.lastDonatedDate || '');
+    setSharePhonePublic(profile.bloodDonation?.sharePhonePublic ?? false);
+    setPhotoFile(null);
+    setEditing(true);
+  };
 
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -138,9 +168,17 @@ export function ProfilePage({
           // non-fatal
         }
       }
+      const cleanName = fullName.trim() || profile.fullName;
+      const cleanMobile = normalizeMobile(mobile.trim()) || profile.mobile;
+      const cleanBio = bio.trim().slice(0, 400);
+      const cleanAddress = presentAddress.trim().slice(0, 400);
+
       await updateDoc(doc(db, 'users', profile.uid), {
-        fullName: fullName.trim() || profile.fullName,
-        presentAddress: presentAddress.trim(),
+        fullName: cleanName,
+        mobile: cleanMobile,
+        bloodGroup,
+        presentAddress: cleanAddress,
+        bio: cleanBio,
         photoUrl,
         bloodDonation: {
           available: bloodAvailable,
@@ -151,15 +189,18 @@ export function ProfilePage({
         updatedAt: serverTimestamp(),
       });
       await updateDoc(doc(db, 'public_members', profile.uid), {
-        fullName: fullName.trim() || profile.fullName,
+        fullName: cleanName,
+        bloodGroup,
+        bio: cleanBio,
         photoUrl,
         bloodAvailable,
         lastDonatedDate: lastDonatedDate || null,
-        phone: sharePhonePublic ? profile.mobile : null,
+        phone: sharePhonePublic ? cleanMobile : null,
         updatedAt: serverTimestamp(),
       });
       await refreshProfile();
       showToast(t('profileUpdated'), 'success');
+      setPhotoFile(null);
       setEditing(false);
     } catch (err) {
       showToast(formatFriendlyError(err, lang, 'Update failed.'), 'error');
@@ -184,34 +225,14 @@ export function ProfilePage({
     }
   };
 
-  const handleLangSwitch = async () => {
-    const next = lang === 'en' ? 'bn' : 'en';
-    toggleLang();
-    if (db) {
-      try {
-        await updateDoc(doc(db, 'users', profile.uid), {
-          preferences: { lang: next, theme },
-          updatedAt: serverTimestamp(),
-        });
-      } catch {
-        // ignore
-      }
-    }
+  const handleLangSwitch = () => {
+    const next = toggleLang();
+    void savePreferences({ lang: next });
   };
 
-  const handleThemeSwitch = async () => {
-    const next = theme === 'dark' ? 'light' : 'dark';
-    toggleTheme();
-    if (db) {
-      try {
-        await updateDoc(doc(db, 'users', profile.uid), {
-          preferences: { lang, theme: next },
-          updatedAt: serverTimestamp(),
-        });
-      } catch {
-        // ignore
-      }
-    }
+  const handleThemeSwitch = () => {
+    const next = toggleTheme();
+    void savePreferences({ theme: next });
   };
 
   return (
@@ -219,17 +240,10 @@ export function ProfilePage({
       <div className="sticky-safe-header bg-slate-50/95 dark:bg-slate-950/95 backdrop-blur-md border-b border-slate-200/70 dark:border-slate-800/70 px-4 pb-3 flex items-center justify-between">
         <h1 className="text-lg font-bold text-slate-900 dark:text-slate-100">{t('navProfile')}</h1>
         <button
-          onClick={() => {
-            setFullName(profile.fullName);
-            setPresentAddress(profile.presentAddress || '');
-            setBloodAvailable(profile.bloodDonation?.available ?? false);
-            setLastDonatedDate(profile.bloodDonation?.lastDonatedDate || '');
-            setSharePhonePublic(profile.bloodDonation?.sharePhonePublic ?? false);
-            setEditing(true);
-          }}
-          className="min-h-[38px] px-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs font-semibold flex items-center gap-1.5"
+          onClick={openEditModal}
+          className="min-h-[38px] px-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs font-semibold text-slate-800 dark:text-slate-100 flex items-center gap-1.5 press-spring"
         >
-          <Edit3 className="w-3.5 h-3.5" />
+          <Edit3 className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
           {t('editProfile')}
         </button>
       </div>
@@ -237,6 +251,23 @@ export function ProfilePage({
 
       {/* Digital Member ID Card */}
       <DigitalIdCard user={profile} org={orgSettings} />
+
+      {/* Prominent Edit Profile CTA for every verified member */}
+      <div className="space-y-2.5">
+        {profile.bio && (
+          <p className="text-xs text-slate-600 dark:text-slate-300 bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl px-4 py-3 leading-relaxed">
+            {profile.bio}
+          </p>
+        )}
+        <button
+          type="button"
+          onClick={openEditModal}
+          className="w-full min-h-[46px] rounded-2xl bg-emerald-800 hover:bg-emerald-900 dark:bg-emerald-700 dark:hover:bg-emerald-600 text-white text-sm font-semibold flex items-center justify-center gap-2 shadow-sm press-spring"
+        >
+          <Edit3 className="w-4 h-4" />
+          <span>{t('editProfile')}</span>
+        </button>
+      </div>
 
       <PWAInstallButton />
 
@@ -271,31 +302,36 @@ export function ProfilePage({
         </button>
         <button onClick={() => navigate('blood')} className="w-full min-h-[52px] px-4 flex items-center justify-between text-sm text-slate-800 dark:text-slate-200">
           <span className="flex items-center gap-3"><Droplets className="w-4 h-4 text-rose-600 dark:text-rose-400" />{t('bloodDonorStatus')}</span>
-          <span className="text-xs font-medium text-slate-500">
+          <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
             {profile.bloodDonation?.available ? t('availableToDonate') : t('unavailableToDonate')}
           </span>
         </button>
-        <button onClick={() => void handleLangSwitch()} className="w-full min-h-[52px] px-4 flex items-center justify-between text-sm text-slate-800 dark:text-slate-200">
+        <button onClick={handleLangSwitch} className="w-full min-h-[52px] px-4 flex items-center justify-between text-sm text-slate-800 dark:text-slate-200">
           <span className="flex items-center gap-3"><Globe className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />{t('languageSetting')}</span>
-          <span className="text-xs font-semibold text-slate-500">{lang === 'en' ? 'English' : 'বাংলা'}</span>
+          <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">{lang === 'en' ? 'English' : 'বাংলা'}</span>
         </button>
-        <button onClick={() => void handleThemeSwitch()} className="w-full min-h-[52px] px-4 flex items-center justify-between text-sm text-slate-800 dark:text-slate-200">
+        <button onClick={handleThemeSwitch} className="w-full min-h-[52px] px-4 flex items-center justify-between text-sm text-slate-800 dark:text-slate-200">
           <span className="flex items-center gap-3">
             {theme === 'dark' ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4 text-slate-600" />}
             {t('themeSetting')}
           </span>
-          <span className="text-xs font-semibold text-slate-500">{theme === 'dark' ? t('darkMode') : t('lightMode')}</span>
+          <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">{theme === 'dark' ? t('darkMode') : t('lightMode')}</span>
         </button>
-        <button onClick={handleToggleBubble} role="switch" aria-checked={bubbleEnabled} className="w-full min-h-[56px] px-4 flex items-center justify-between gap-3 text-left text-sm text-slate-800 dark:text-slate-200">
+        <button onClick={handleToggleBubble} role="switch" aria-checked={bubbleEnabled} className="w-full min-h-[58px] px-4 flex items-center justify-between gap-3 text-left text-sm text-slate-800 dark:text-slate-200">
           <span className="flex items-center gap-3 min-w-0">
             <MessageCircle className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
             <span className="min-w-0">
-              <span className="block">{t('floatingChatBubble')}</span>
+              <span className="block font-medium">{t('floatingChatBubble')}</span>
               <span className="block text-[11px] text-slate-500 dark:text-slate-400 truncate">{t('floatingChatBubbleDesc')}</span>
             </span>
           </span>
-          <span className={`w-10 h-6 rounded-full p-0.5 transition-colors shrink-0 ${bubbleEnabled ? 'bg-emerald-700' : 'bg-slate-300 dark:bg-slate-700'}`}>
-            <span className={`block w-5 h-5 rounded-full bg-white shadow transition-transform ${bubbleEnabled ? 'translate-x-4' : 'translate-x-0'}`} />
+          <span className="flex items-center gap-2 shrink-0">
+            <span className={`text-[10px] font-bold ${bubbleEnabled ? 'text-emerald-700 dark:text-emerald-400' : 'text-slate-400'}`}>
+              {bubbleEnabled ? 'ON' : 'OFF'}
+            </span>
+            <span className={`w-10 h-6 rounded-full p-0.5 transition-colors ${bubbleEnabled ? 'bg-emerald-700' : 'bg-slate-300 dark:bg-slate-700'}`}>
+              <span className={`block w-5 h-5 rounded-full bg-white shadow transition-transform ${bubbleEnabled ? 'translate-x-4' : 'translate-x-0'}`} />
+            </span>
           </span>
         </button>
         <button onClick={handleToggleAlerts} role="switch" aria-checked={bubbleAlerts} className="w-full min-h-[56px] px-4 flex items-center justify-between gap-3 text-left text-sm text-slate-800 dark:text-slate-200">
@@ -312,12 +348,12 @@ export function ProfilePage({
         </button>
         <button onClick={() => void handleCheckUpdate()} className="w-full min-h-[52px] px-4 flex items-center justify-between text-sm text-slate-800 dark:text-slate-200">
           <span className="flex items-center gap-3"><DownloadCloud className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />{t('checkForUpdates')}</span>
-          <span className="text-xs font-mono-data text-slate-500">{checkingUpdate ? '...' : `v${APP_VERSION_NAME}`}</span>
+          <span className="text-xs font-mono-data text-slate-500 dark:text-slate-400">{checkingUpdate ? '...' : `v${APP_VERSION_NAME}`}</span>
         </button>
         <WhatsAppHelpButton variant="menu" whatsappNumber={orgSettings?.supportWhatsapp || orgSettings?.phone} />
         <button onClick={() => navigate('developer')} className="w-full min-h-[52px] px-4 flex items-center justify-between text-sm text-slate-800 dark:text-slate-200">
           <span className="flex items-center gap-3"><Code2 className="w-4 h-4 text-amber-600 dark:text-amber-400" />{t('aboutDeveloper')}</span>
-          <span className="flex items-center gap-1.5 text-xs text-slate-500">
+          <span className="flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
             <span>Jadid Mollik</span>
             <ChevronRight className="w-4 h-4 text-slate-400" />
           </span>
@@ -347,6 +383,11 @@ export function ProfilePage({
             </span>
           )}
         </div>
+        {isAndroidNative() && (
+          <p className="text-[11px] text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 border border-amber-200/70 dark:border-amber-800/50 rounded-xl px-3 py-2 leading-relaxed">
+            {t('androidOverlayPrompt')}
+          </p>
+        )}
         <div className="flex flex-wrap gap-2">
           {notifPerm !== 'granted' && (
             <button
@@ -383,7 +424,7 @@ export function ProfilePage({
           await logout();
           navigate('home');
         }}
-        className="w-full min-h-[48px] rounded-2xl bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 text-sm font-semibold flex items-center justify-center gap-2 border border-rose-200/70 dark:border-rose-900"
+        className="w-full min-h-[48px] rounded-2xl bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 text-sm font-semibold flex items-center justify-center gap-2 border border-rose-200/70 dark:border-rose-900 press-spring"
       >
         <LogOut className="w-4 h-4" />
         {t('logout')}
@@ -391,31 +432,168 @@ export function ProfilePage({
 
       {/* Edit Profile Sheet */}
       {editing && (
-        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-sm">
-          <form onSubmit={handleSaveProfile} className="w-full max-w-[460px] rounded-t-3xl sm:rounded-3xl bg-white dark:bg-slate-900 p-5 space-y-3.5 animate-sheet-up max-h-[90dvh] overflow-y-auto pb-safe">
+        <div
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-sm"
+          onClick={() => setEditing(false)}
+        >
+          <form
+            onSubmit={handleSaveProfile}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-[460px] rounded-t-3xl sm:rounded-3xl bg-white dark:bg-slate-900 p-5 space-y-3.5 animate-sheet-up max-h-[90dvh] overflow-y-auto pb-safe border border-slate-200/60 dark:border-slate-800"
+          >
             <div className="flex items-center justify-between">
               <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">{t('editProfile')}</h2>
-              <button type="button" onClick={() => setEditing(false)} className="p-2"><X className="w-4 h-4" /></button>
+              <button
+                type="button"
+                onClick={() => setEditing(false)}
+                className="w-9 h-9 rounded-xl flex items-center justify-center text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+                aria-label={t('close')}
+              >
+                <X className="w-4 h-4" />
+              </button>
             </div>
-            <input required value={fullName} onChange={(e) => setFullName(e.target.value)} placeholder={t('fullName')} className="w-full min-h-[44px] px-4 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm" />
-            <input value={presentAddress} onChange={(e) => setPresentAddress(e.target.value)} placeholder={t('presentAddress')} className="w-full min-h-[44px] px-4 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm" />
-            <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300">
-              <input type="checkbox" checked={bloodAvailable} onChange={(e) => setBloodAvailable(e.target.checked)} />
-              {t('availableToDonate')}
-            </label>
-            <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300">
-              <input type="checkbox" checked={sharePhonePublic} onChange={(e) => setSharePhonePublic(e.target.checked)} />
-              {t('sharePhonePublic')}
-            </label>
+
+            {/* Avatar Preview + Upload */}
+            <div className="flex items-center gap-3.5 p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200/70 dark:border-slate-700">
+              <Avatar src={photoPreview || profile.photoUrl} name={fullName || profile.fullName} size="lg" />
+              <div className="min-w-0 flex-1 space-y-1">
+                <label className="inline-flex items-center gap-1.5 min-h-[36px] px-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-emerald-800 dark:text-emerald-300 cursor-pointer hover:border-emerald-600/50 transition-colors">
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>{t('uploadPhoto')}</span>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    onChange={(e) => setPhotoFile(e.target.files?.[0] ?? null)}
+                    className="hidden"
+                  />
+                </label>
+                {photoFile && (
+                  <p className="text-[11px] text-emerald-700 dark:text-emerald-400 truncate">
+                    {t('photoSelected')}: {photoFile.name}
+                  </p>
+                )}
+              </div>
+            </div>
+
+            {/* Protected Read-Only Summary */}
+            <div className="rounded-xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200/70 dark:border-amber-800/50 px-3 py-2.5 space-y-1.5">
+              <div className="flex flex-wrap gap-1.5 text-[10px] font-semibold">
+                <span className="px-2 py-0.5 rounded-md bg-white/80 dark:bg-slate-900 text-slate-700 dark:text-slate-200 border border-amber-200/60 dark:border-amber-800/40 font-mono-data">
+                  ID: {profile.memberId || '—'}
+                </span>
+                <span className="px-2 py-0.5 rounded-md bg-white/80 dark:bg-slate-900 text-slate-700 dark:text-slate-200 border border-amber-200/60 dark:border-amber-800/40">
+                  {profile.role}
+                </span>
+                {profile.designation && (
+                  <span className="px-2 py-0.5 rounded-md bg-white/80 dark:bg-slate-900 text-slate-700 dark:text-slate-200 border border-amber-200/60 dark:border-amber-800/40">
+                    {lang === 'bn' ? profile.designationBn || profile.designation : profile.designation}
+                  </span>
+                )}
+                <span className="px-2 py-0.5 rounded-md bg-white/80 dark:bg-slate-900 text-emerald-800 dark:text-emerald-300 border border-amber-200/60 dark:border-amber-800/40">
+                  {profile.status}
+                </span>
+              </div>
+              <p className="text-[10px] text-amber-800/90 dark:text-amber-300/90 leading-snug">
+                {t('protectedFieldsNote')}
+              </p>
+            </div>
+
             <div className="space-y-1">
-              <label className="text-xs text-slate-500">{t('lastDonated')}</label>
-              <input type="date" value={lastDonatedDate} onChange={(e) => setLastDonatedDate(e.target.value)} className="w-full min-h-[42px] px-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm" />
+              <label className="text-xs font-medium text-slate-600 dark:text-slate-300">{t('fullName')}</label>
+              <input
+                required
+                value={fullName}
+                onChange={(e) => setFullName(e.target.value)}
+                placeholder={t('fullName')}
+                className="w-full min-h-[44px] px-4 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-700"
+              />
             </div>
+
+            <div className="grid grid-cols-2 gap-2.5">
+              <div className="space-y-1">
+                <label className="text-xs font-medium text-slate-600 dark:text-slate-300">{t('mobileNumber')}</label>
+                <input
+                  required
+                  value={mobile}
+                  onChange={(e) => setMobile(e.target.value)}
+                  placeholder="01XXXXXXXXX"
+                  className="w-full min-h-[44px] px-3.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-700"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="text-xs font-medium text-slate-600 dark:text-slate-300">{t('bloodGroup')}</label>
+                <select
+                  value={bloodGroup}
+                  onChange={(e) => setBloodGroup(e.target.value as BloodGroup)}
+                  className="w-full min-h-[44px] px-3.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-700"
+                >
+                  {BLOOD_GROUPS.map((bg) => (
+                    <option key={bg} value={bg}>{bg}</option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
             <div className="space-y-1">
-              <label className="text-xs text-slate-500">{t('uploadPhoto')}</label>
-              <input type="file" accept="image/*" onChange={(e) => setPhotoFile(e.target.files?.[0] ?? null)} className="text-xs" />
+              <label className="text-xs font-medium text-slate-600 dark:text-slate-300">{t('presentAddress')}</label>
+              <input
+                value={presentAddress}
+                onChange={(e) => setPresentAddress(e.target.value)}
+                placeholder={t('presentAddress')}
+                className="w-full min-h-[44px] px-4 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-700"
+              />
             </div>
-            <button type="submit" disabled={saving} className="w-full min-h-[46px] rounded-2xl bg-emerald-800 text-white text-sm font-semibold">
+
+            <div className="space-y-1">
+              <div className="flex items-center justify-between">
+                <label className="text-xs font-medium text-slate-600 dark:text-slate-300">{t('bioLabel')}</label>
+                <span className="text-[10px] text-slate-400 tabular-nums">{bio.length}/400</span>
+              </div>
+              <textarea
+                rows={3}
+                maxLength={400}
+                value={bio}
+                onChange={(e) => setBio(e.target.value)}
+                placeholder={t('bioPlaceholder')}
+                className="w-full p-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-700 resize-none"
+              />
+            </div>
+
+            <div className="space-y-2 pt-1 border-t border-slate-100 dark:border-slate-800">
+              <label className="flex items-center gap-2.5 text-xs text-slate-700 dark:text-slate-300">
+                <input
+                  type="checkbox"
+                  checked={bloodAvailable}
+                  onChange={(e) => setBloodAvailable(e.target.checked)}
+                  className="accent-emerald-700 w-4 h-4 rounded"
+                />
+                {t('availableToDonate')}
+              </label>
+              <label className="flex items-center gap-2.5 text-xs text-slate-700 dark:text-slate-300">
+                <input
+                  type="checkbox"
+                  checked={sharePhonePublic}
+                  onChange={(e) => setSharePhonePublic(e.target.checked)}
+                  className="accent-emerald-700 w-4 h-4 rounded"
+                />
+                {t('sharePhonePublic')}
+              </label>
+              <div className="space-y-1">
+                <label className="text-xs text-slate-500 dark:text-slate-400">{t('lastDonated')}</label>
+                <input
+                  type="date"
+                  value={lastDonatedDate}
+                  onChange={(e) => setLastDonatedDate(e.target.value)}
+                  className="w-full min-h-[42px] px-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm text-slate-900 dark:text-slate-100"
+                />
+              </div>
+            </div>
+
+            <button
+              type="submit"
+              disabled={saving}
+              className="w-full min-h-[46px] rounded-2xl bg-emerald-800 hover:bg-emerald-900 disabled:opacity-60 text-white text-sm font-semibold press-spring"
+            >
               {saving ? t('loading') : t('save')}
             </button>
           </form>

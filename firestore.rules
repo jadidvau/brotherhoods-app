@@ -145,6 +145,7 @@ service cloud.firestore {
         && isOptStr(data, 'email', 200)
         && isOptStr(data, 'presentAddress', 400)
         && isOptStr(data, 'permanentAddress', 400)
+        && isOptStr(data, 'bio', 400)
         && isOptStr(data, 'photoUrl', 600)
         && isOptStr(data, 'designation', 100)
         && isOptStr(data, 'designationBn', 100)
@@ -166,6 +167,7 @@ service cloud.firestore {
         && isOptStr(data, 'memberId', 40)
         && isOptStr(data, 'areaName', 120)
         && isOptStr(data, 'phone', 32)
+        && isOptStr(data, 'bio', 400)
         && isOptStr(data, 'lastDonatedDate', 40)
         && isOptStr(data, 'joiningDate', 40);
     }
@@ -309,9 +311,14 @@ service cloud.firestore {
       return data.keys().hasAll(['groupId', 'senderId', 'type'])
         && data.groupId == groupId
         && isStr(data.senderId, 128)
-        && data.type in ['text', 'image', 'voice', 'system']
+        && data.type in ['text', 'image', 'voice', 'system', 'file', 'location', 'poll', 'event']
         && isOptStr(data, 'text', 4000)
         && isOptStr(data, 'mediaUrl', 600)
+        && isOptStr(data, 'fileName', 200)
+        && isOptStr(data, 'mimeType', 120)
+        && isOptStr(data, 'refId', 128)
+        && isOptStr(data, 'metaTitle', 240)
+        && isOptStr(data, 'metaSubtitle', 400)
         && isOptStr(data, 'senderName', 120)
         && isOptStr(data, 'senderDesignation', 100)
         && isOptStr(data, 'senderPhotoUrl', 600);
@@ -424,7 +431,7 @@ service cloud.firestore {
           ) &&
           incoming().diff(existing()).affectedKeys().hasOnly([
             'fullName', 'fatherName', 'mobile', 'bloodGroup',
-            'presentAddress', 'permanentAddress', 'photoUrl',
+            'presentAddress', 'permanentAddress', 'bio', 'photoUrl',
             'location', 'bloodDonation', 'preferences', 'fcmToken', 'updatedAt'
           ])
         )
@@ -450,7 +457,7 @@ service cloud.firestore {
           incoming().role == existing().role &&
           incoming().status == existing().status &&
           incoming().diff(existing()).affectedKeys().hasOnly([
-            'fullName', 'bloodGroup', 'photoUrl', 'areaName',
+            'fullName', 'bloodGroup', 'photoUrl', 'areaName', 'bio',
             'bloodAvailable', 'lastDonatedDate', 'phone', 'updatedAt'
           ])
         )

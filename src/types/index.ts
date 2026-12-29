@@ -31,6 +31,7 @@ export interface UserProfile {
   bloodGroup: BloodGroup;
   presentAddress?: string;
   permanentAddress?: string;
+  bio?: string;
   photoUrl?: string | null;
   status: MemberStatus;
   role: UserRole;
@@ -68,6 +69,7 @@ export interface PublicMember {
   lastDonatedDate?: string | null;
   areaName?: string | null;
   phone?: string | null;
+  bio?: string | null;
   joiningDate?: string | null;
   updatedAt?: unknown;
 }
@@ -239,9 +241,12 @@ export interface LedgerEntry {
 export interface NoticeItem {
   id?: string;
   title: string;
+  titleEn?: string;
   titleBn?: string;
   body: string;
   bodyBn?: string;
+  detailsEn?: string;
+  detailsBn?: string;
   category: 'urgent' | 'meeting' | 'event' | 'general';
   attachmentUrl?: string | null;
   showInTicker?: boolean;
@@ -385,10 +390,16 @@ export interface ChatMessage {
   senderName?: string;
   senderDesignation?: string | null;
   senderPhotoUrl?: string | null;
-  type: 'text' | 'image' | 'voice' | 'system';
+  type: 'text' | 'image' | 'voice' | 'system' | 'file' | 'location' | 'poll' | 'event';
   text?: string;
   mediaUrl?: string | null;
   mediaDurationSec?: number | null;
+  fileName?: string | null;
+  mimeType?: string | null;
+  refId?: string | null;
+  metaTitle?: string | null;
+  metaSubtitle?: string | null;
+  location?: { lat: number; lng: number; label?: string } | null;
   replyTo?: {
     id: string;
     senderName: string;

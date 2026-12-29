@@ -46,6 +46,7 @@ import { NoticeDetailModal, getNoticeCategoryBadge } from '../components/NoticeD
 import { CardSkeleton } from '../components/Skeletons';
 import { downloadReceiptPdf } from '../services/pdfService';
 import { formatFriendlyError } from '../utils/firestoreErrors';
+import { getNoticeBody, getNoticeTitle } from '../utils/noticeUtils';
 import type {
   AppRoute,
   BloodGroup,
@@ -218,16 +219,17 @@ export function NoticesPage({
         ) : filtered.length === 0 ? (
           <EmptyState icon={Bell} title={t('noNoticesYet')} />
         ) : (
-          <div className="space-y-3">
+          <div className="space-y-3 pb-20">
             {filtered.map((n) => {
               const isLive = Boolean(
                 n.showInTicker && n.tickerExpiresAt && new Date(n.tickerExpiresAt).getTime() > now
               );
+              const fullBody = getNoticeBody(n, lang);
               return (
                 <button
                   key={n.id}
                   onClick={() => setSelected(n)}
-                  className="w-full text-left rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-4 space-y-1.5 hover:border-emerald-600/40 transition-colors active:scale-[0.99]"
+                  className="w-full text-left rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-4 space-y-1.5 hover:border-emerald-600/40 press-spring"
                 >
                   <div className="flex flex-wrap items-center gap-2 text-[11px] font-medium text-slate-500 dark:text-slate-400">
                     <span className={`inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-extrabold uppercase tracking-wide ${getNoticeCategoryBadge(n.category)}`}>
@@ -241,12 +243,14 @@ export function NoticesPage({
                     )}
                     <span>{formatDate(n.createdAt, lang)}</span>
                   </div>
-                  <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                    {lang === 'bn' ? n.titleBn || n.title : n.title}
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100 leading-snug">
+                    {getNoticeTitle(n, lang)}
                   </h3>
-                  <p className="text-xs text-slate-600 dark:text-slate-400 line-clamp-2">
-                    {lang === 'bn' ? n.bodyBn || n.body : n.body}
-                  </p>
+                  {fullBody && (
+                    <p className="text-xs text-slate-600 dark:text-slate-300 whitespace-pre-line leading-relaxed">
+                      {fullBody}
+                    </p>
+                  )}
                 </button>
               );
             })}
@@ -500,7 +504,7 @@ export function EventsPage({
           updatedAt: serverTimestamp(),
         });
       }
-      showToast('RSVP updated.', 'success');
+      showToast(t('rsvpUpdated'), 'success');
     } catch (err) {
       showToast(formatFriendlyError(err, lang, 'RSVP failed.'), 'error');
     }
@@ -756,7 +760,7 @@ export function BloodPage({ navigate }: { navigate: (r: AppRoute) => void }) {
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
-      showToast('Emergency blood request posted.', 'success');
+      showToast(t('bloodRequestPosted'), 'success');
       setShowReqModal(false);
       setPatientName('');
       setHospital('');

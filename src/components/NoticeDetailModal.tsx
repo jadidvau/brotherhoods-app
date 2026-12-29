@@ -3,6 +3,7 @@ import { Clock, Download, X } from 'lucide-react';
 import { useLanguage } from '../context/LanguageContext';
 import type { NoticeItem } from '../types';
 import { formatDate, formatTime, isValidSafeUrl } from '../utils/format';
+import { getNoticeBody, getNoticeTitle } from '../utils/noticeUtils';
 
 export function getNoticeCategoryBadge(category: NoticeItem['category']) {
   switch (category) {
@@ -75,7 +76,7 @@ export function NoticeDetailModal({
               </span>
             </div>
             <h2 className="text-base font-bold text-slate-900 dark:text-slate-100 leading-snug">
-              {lang === 'bn' ? notice.titleBn || notice.title : notice.title}
+              {getNoticeTitle(notice, lang)}
             </h2>
           </div>
           <button
@@ -89,7 +90,7 @@ export function NoticeDetailModal({
         </div>
 
         <p className="text-sm text-slate-700 dark:text-slate-300 whitespace-pre-line leading-relaxed">
-          {lang === 'bn' ? notice.bodyBn || notice.body : notice.body}
+          {getNoticeBody(notice, lang)}
         </p>
 
         {isTickerActive && notice.tickerExpiresAt && (
