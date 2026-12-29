@@ -4,27 +4,41 @@ import { APP_VERSION_CODE, APP_VERSION_NAME } from '../config/appVersion';
 import type { RemoteRelease } from '../types';
 import { isValidSafeUrl } from '../utils/format';
 
-const UPDATE_MANIFEST_SOURCES: ReadonlyArray<{
-  source: 'jsdelivr' | 'raw' | 'release';
+const UPDATE_SOURCES: ReadonlyArray<{
+  kind: 'manifest' | 'github_api';
+  source: 'raw' | 'release' | 'github';
   label: string;
   baseUrl: string;
+  accept: string;
 }> = [
   {
-    source: 'jsdelivr',
-    label: 'jsDelivr',
-    baseUrl: 'https://cdn.jsdelivr.net/gh/jadidvau/brotherhoods-app@main/latest.json',
-  },
-  {
+    kind: 'manifest',
     source: 'raw',
     label: 'GitHub Raw',
     baseUrl: 'https://raw.githubusercontent.com/jadidvau/brotherhoods-app/main/latest.json',
+    accept: 'application/json',
   },
   {
+    kind: 'manifest',
     source: 'release',
     label: 'GitHub Release',
     baseUrl: 'https://github.com/jadidvau/brotherhoods-app/releases/latest/download/latest.json',
+    accept: 'application/json',
+  },
+  {
+    kind: 'github_api',
+    source: 'github',
+    label: 'GitHub API',
+    baseUrl: 'https://api.github.com/repos/jadidvau/brotherhoods-app/releases/latest',
+    accept: 'application/vnd.github+json',
   },
 ];
+
+const SOURCE_PRIORITY: Record<'raw' | 'release' | 'github', number> = {
+  raw: 3,
+  release: 2,
+  github: 1,
+};
 
 const DISMISSED_TAG_KEY = 'bh_dismissed_release_tag';
 const REQUEST_TIMEOUT_MS = 8000;
@@ -60,6 +74,18 @@ interface LatestManifestResponse {
   notes?: string;
   notesEn?: string;
   notesBn?: string;
+}
+
+interface GithubReleaseAsset {
+  name?: string;
+  browser_download_url?: string;
+}
+
+interface GithubLatestReleaseResponse {
+  tag_name?: string;
+  body?: string;
+  html_url?: string;
+  assets?: GithubReleaseAsset[];
 }
 
 export interface ParsedVersion {
@@ -207,20 +233,20 @@ function toShortError(err: unknown): string {
   return clean ? clean.slice(0, 48) : 'Network error';
 }
 
-async function fetchJsonManifest(url: string): Promise<LatestManifestResponse> {
+async function fetchJson<T>(url: string, accept: string): Promise<T> {
   const controller = new AbortController();
   const timeout = window.setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
   try {
     const res = await fetch(url, {
       method: 'GET',
-      headers: { Accept: 'application/json' },
+      headers: { Accept: accept },
       signal: controller.signal,
       cache: 'no-store',
     });
     if (!res.ok) {
       throw new Error(`HTTP ${res.status}`);
     }
-    return (await res.json()) as LatestManifestResponse;
+    return (await res.json()) as T;
   } finally {
     window.clearTimeout(timeout);
   }
@@ -228,7 +254,7 @@ async function fetchJsonManifest(url: string): Promise<LatestManifestResponse> {
 
 function parseManifestToRelease(
   data: LatestManifestResponse,
-  source: 'jsdelivr' | 'raw' | 'release'
+  source: 'raw' | 'release'
 ): RemoteRelease {
   const parsed =
     parseVersion(data.tag, data.buildCode) || parseVersion(data.version, data.buildCode);
@@ -269,37 +295,75 @@ function parseManifestToRelease(
   };
 }
 
+function parseGithubReleaseToRelease(data: GithubLatestReleaseResponse): RemoteRelease {
+  const parsed = parseVersion(data.tag_name);
+  if (!parsed) {
+    throw new Error('Invalid manifest');
+  }
+
+  const tagName = (typeof data.tag_name === 'string' && data.tag_name.trim()) ||
+    `v${parsed.versionName}${parsed.buildCode > 0 ? `-${parsed.buildCode}` : ''}`;
+
+  const assets = Array.isArray(data.assets) ? data.assets : [];
+  const apkAsset = assets.find((a) =>
+    typeof a?.name === 'string' && a.name.toLowerCase().endsWith('.apk')
+  );
+  const rawApkUrl =
+    (typeof apkAsset?.browser_download_url === 'string' && apkAsset.browser_download_url.trim()) ||
+    (typeof data.html_url === 'string' && data.html_url.trim()) ||
+    '';
+  const apkDownloadUrl = isValidSafeUrl(rawApkUrl) ? rawApkUrl : undefined;
+  const isDebugBuild = Boolean(apkDownloadUrl?.toLowerCase().includes('debug'));
+
+  const bodyNotes = typeof data.body === 'string' ? data.body.trim() : '';
+  const notesEn =
+    bodyNotes || `Version ${parsed.versionName}${parsed.buildCode ? ` (${parsed.buildCode})` : ''}`;
+  const notesBn =
+    bodyNotes || `ভার্সন ${parsed.versionName}${parsed.buildCode ? ` (${parsed.buildCode})` : ''}`;
+
+  return {
+    tagName,
+    versionName: parsed.versionName,
+    versionCode: parsed.buildCode,
+    releaseChannel: 'stable',
+    apkDownloadUrl,
+    releaseNotesEn: notesEn.slice(0, 2500),
+    releaseNotesBn: notesBn.slice(0, 2500),
+    forceUpdate: true,
+    source: 'github',
+    isDebugBuild,
+    htmlUrl:
+      (typeof data.html_url === 'string' && isValidSafeUrl(data.html_url) && data.html_url) ||
+      `https://github.com/jadidvau/brotherhoods-app/releases/tag/${encodeURIComponent(tagName)}`,
+  };
+}
+
 /**
- * Checks zero-rate-limit static manifest sources in strict priority order:
- * 1. jsDelivr CDN
- * 2. raw.githubusercontent.com
- * 3. GitHub Releases latest/download/latest.json
- * Uses CapacitorHttp on Android native to bypass all WebView CORS restrictions.
+ * Queries ALL live update sources in parallel (never stops at the first response)
+ * and always picks whichever source reports the HIGHEST { major, minor, patch, buildCode }.
+ * On ties, prefers manifest sources (raw > release > github API) so bilingual notes & flags win.
  */
 export async function checkForRemoteUpdate(options?: {
   manual?: boolean;
 }): Promise<UpdateCheckResult> {
   const manual = Boolean(options?.manual);
-  let lastError = 'Network error';
+  const cb = Date.now();
 
-  for (const candidate of UPDATE_MANIFEST_SOURCES) {
-    const url = `${candidate.baseUrl}?t=${Date.now()}`;
-    try {
-      const manifest = await fetchJsonManifest(url);
-      const release = parseManifestToRelease(manifest, candidate.source);
+  const settled = await Promise.allSettled(
+    UPDATE_SOURCES.map(async (candidate) => {
+      const url = `${candidate.baseUrl}?cb=${cb}`;
+      const release =
+        candidate.kind === 'manifest'
+          ? parseManifestToRelease(
+              await fetchJson<LatestManifestResponse>(url, candidate.accept),
+              candidate.source as 'raw' | 'release'
+            )
+          : parseGithubReleaseToRelease(
+              await fetchJson<GithubLatestReleaseResponse>(url, candidate.accept)
+            );
 
-      const installedParsed = parseVersion(APP_VERSION_NAME, APP_VERSION_CODE) ?? {
-        major: 0,
-        minor: 0,
-        patch: 0,
-        buildCode: APP_VERSION_CODE,
-        versionName: APP_VERSION_NAME,
-        versionCode: APP_VERSION_CODE,
-        rawTag: `v${APP_VERSION_NAME}-${APP_VERSION_CODE}`,
-      };
-
-      const remoteParsed = parseVersion(release.versionName, release.versionCode) ??
-        parseVersion(release.tagName, release.versionCode) ?? {
+      const parsed = parseVersion(release.tagName, release.versionCode) ??
+        parseVersion(release.versionName, release.versionCode) ?? {
           major: 0,
           minor: 0,
           patch: 0,
@@ -309,28 +373,73 @@ export async function checkForRemoteUpdate(options?: {
           rawTag: release.tagName,
         };
 
-      const isNewer = compareVersions(remoteParsed, installedParsed) > 0;
-      const dismissed =
-        !manual && !release.forceUpdate && isNewer && isReleaseDismissed(release.tagName);
-
       return {
-        status: isNewer ? 'update_available' : 'up_to_date',
-        hasUpdate: isNewer,
+        candidate,
         release,
-        dismissed,
-        source: candidate.source,
-        latestLabel: `${release.tagName} (${candidate.label})`,
+        parsed,
       };
-    } catch (err) {
-      lastError = toShortError(err);
+    })
+  );
+
+  const validResults: Array<{
+    candidate: (typeof UPDATE_SOURCES)[number];
+    release: RemoteRelease;
+    parsed: ParsedVersion;
+  }> = [];
+  let lastError = 'Network error';
+
+  for (const item of settled) {
+    if (item.status === 'fulfilled') {
+      validResults.push(item.value);
+    } else {
+      lastError = toShortError(item.reason);
     }
   }
 
+  if (validResults.length === 0) {
+    return {
+      status: 'error',
+      hasUpdate: false,
+      release: null,
+      error: lastError,
+    };
+  }
+
+  // Always pick the highest { major, minor, patch, buildCode }; break ties by manifest priority
+  let best = validResults[0];
+  for (let i = 1; i < validResults.length; i += 1) {
+    const curr = validResults[i];
+    const cmp = compareVersions(curr.parsed, best.parsed);
+    if (
+      cmp > 0 ||
+      (cmp === 0 &&
+        SOURCE_PRIORITY[curr.candidate.source] > SOURCE_PRIORITY[best.candidate.source])
+    ) {
+      best = curr;
+    }
+  }
+
+  const installedParsed = parseVersion(APP_VERSION_NAME, APP_VERSION_CODE) ?? {
+    major: 0,
+    minor: 0,
+    patch: 0,
+    buildCode: APP_VERSION_CODE,
+    versionName: APP_VERSION_NAME,
+    versionCode: APP_VERSION_CODE,
+    rawTag: `v${APP_VERSION_NAME}-${APP_VERSION_CODE}`,
+  };
+
+  const isNewer = compareVersions(best.parsed, installedParsed) > 0;
+  const dismissed =
+    !manual && !best.release.forceUpdate && isNewer && isReleaseDismissed(best.release.tagName);
+
   return {
-    status: 'error',
-    hasUpdate: false,
-    release: null,
-    error: lastError,
+    status: isNewer ? 'update_available' : 'up_to_date',
+    hasUpdate: isNewer,
+    release: best.release,
+    dismissed,
+    source: best.candidate.source,
+    latestLabel: `${best.release.tagName} (${best.candidate.label})`,
   };
 }
 
