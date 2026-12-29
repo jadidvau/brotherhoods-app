@@ -61,7 +61,8 @@ const SPLASH_SEEN_KEY = 'bh_splash_seen';
 const AUTO_UPDATE_DEDUPE_MS = 1500;
 
 function AppShell() {
-  const { authReady, isActiveMember, isAdmin } = useAuth();
+  const { firebaseUser, authReady, isActiveMember, isAdmin } = useAuth();
+  const canViewMemberContent = Boolean(firebaseUser && isActiveMember);
   const { lang, t } = useLanguage();
 
   const [route, setRoute] = useState<AppRoute>(() => {
@@ -308,9 +309,18 @@ function AppShell() {
     };
   }, [navigate]);
 
-  // Real-time phone alerts for NEW notices & events (after app boot)
+  // Clear any notice state when user logs out or loses verified member access
   useEffect(() => {
-    if (!db || !isFirebaseConfigured) return;
+    if (!canViewMemberContent) {
+      setTickerNotice(null);
+      setHasActiveTicker(false);
+      setUnseenNoticesCount(0);
+    }
+  }, [canViewMemberContent]);
+
+  // Real-time phone alerts for NEW notices & events (verified members only, after app boot)
+  useEffect(() => {
+    if (!db || !isFirebaseConfigured || !canViewMemberContent) return;
     const firestore = db;
     const extractMs = (ts: unknown): number => {
       if (!ts) return 0;
@@ -389,7 +399,7 @@ function AppShell() {
       unsubNotices();
       unsubEvents();
     };
-  }, []);
+  }, [canViewMemberContent]);
 
   // Admin-only real-time alerts & badge count for new loan requests
   useEffect(() => {
@@ -548,7 +558,7 @@ function AppShell() {
         </main>
 
         <LiveNoticeTicker
-          hidden={hideBottomNav}
+          hidden={hideBottomNav || !canViewMemberContent}
           onSelectNotice={setTickerNotice}
           onActiveChange={setHasActiveTicker}
         />
@@ -621,7 +631,7 @@ function AppShell() {
         )}
 
         <NoticeDetailModal
-          notice={tickerNotice}
+          notice={canViewMemberContent ? tickerNotice : null}
           onClose={() => setTickerNotice(null)}
         />
 

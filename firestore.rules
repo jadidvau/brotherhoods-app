@@ -574,18 +574,18 @@ service cloud.firestore {
     }
 
     // ------------------------------------------------------------------
-    // Public Organization Modules (Notices, Events, Gallery, Directory, Blood Requests)
+    // Verified Member Organization Modules (Notices, Events, Directory)
     // ------------------------------------------------------------------
     match /notices/{noticeId} {
-      allow get: if isValidId(noticeId);
-      allow list: if true;
+      allow get: if isValidId(noticeId) && isActiveMember();
+      allow list: if isActiveMember();
       allow create, update: if isValidId(noticeId) && isAdmin() && isValidNotice(incoming());
       allow delete: if isValidId(noticeId) && isAdmin();
     }
 
     match /events/{eventId} {
-      allow get: if isValidId(eventId);
-      allow list: if true;
+      allow get: if isValidId(eventId) && isActiveMember();
+      allow list: if isActiveMember();
       allow create: if isValidId(eventId) && isAdmin() && isValidEvent(incoming());
       allow update: if isValidId(eventId) && isSignedIn() && isValidEvent(incoming()) && (
         isAdmin() ||
@@ -631,8 +631,8 @@ service cloud.firestore {
     }
 
     match /directory/{contactId} {
-      allow get: if isValidId(contactId);
-      allow list: if true;
+      allow get: if isValidId(contactId) && isActiveMember();
+      allow list: if isActiveMember();
       allow create, update, delete: if isValidId(contactId) && isAdmin();
     }
 
@@ -734,11 +734,11 @@ service cloud.firestore {
     match /notifications/{notifId} {
       allow get: if isValidId(notifId) && (
         isAdmin() ||
-        resource.data.targetUid == 'all' ||
+        (isActiveMember() && resource.data.targetUid == 'all') ||
         (isSignedIn() && resource.data.targetUid == request.auth.uid)
       );
       allow list: if isAdmin() ||
-        resource.data.targetUid == 'all' ||
+        (isActiveMember() && resource.data.targetUid == 'all') ||
         (isSignedIn() && resource.data.targetUid == request.auth.uid);
       allow create: if isValidId(notifId) && isAdmin() && isValidNotification(incoming());
       allow update: if isValidId(notifId) && isSignedIn() && isValidNotification(incoming()) && (

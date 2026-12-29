@@ -27,6 +27,7 @@ import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import { useToast } from '../context/ToastContext';
 import { EmptyState } from '../components/EmptyState';
+import { MembersOnlyGate } from '../components/MembersOnlyGate';
 import { CardSkeleton } from '../components/Skeletons';
 import type {
   AppRoute,
@@ -197,29 +198,13 @@ export function LoansPage({ navigate }: { navigate: (r: AppRoute) => void }) {
     return map;
   }, [installments]);
 
-  if (!firebaseUser) {
+  if (!firebaseUser || !isActiveMember) {
     return (
-      <div className="p-5 pt-10">
-        <EmptyState
-          icon={Lock}
-          title={t('signInRequiredTitle')}
-          description={t('signInRequiredBody')}
-          actionLabel={t('login')}
-          onAction={() => navigate('login')}
-        />
-      </div>
-    );
-  }
-
-  if (!isActiveMember) {
-    return (
-      <div className="p-5 pt-10">
-        <EmptyState
-          icon={Clock}
-          title={t('activeRequiredTitle')}
-          description={t('activeRequiredBody')}
-        />
-      </div>
+      <MembersOnlyGate
+        navigate={navigate}
+        title={lang === 'bn' ? 'টাকা ধার / ঋণ' : 'Member Loans'}
+        showBack
+      />
     );
   }
 

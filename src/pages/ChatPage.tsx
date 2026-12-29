@@ -50,6 +50,7 @@ import { useLanguage } from '../context/LanguageContext';
 import { useToast } from '../context/ToastContext';
 import { Avatar } from '../components/Avatar';
 import { EmptyState } from '../components/EmptyState';
+import { MembersOnlyGate } from '../components/MembersOnlyGate';
 import { compressImageFile, safeFileName, uploadFileToStorage } from '../services/storageService';
 import type {
   AppRoute,
@@ -260,26 +261,8 @@ export function ChatPage({
     [messages, savedIds]
   );
 
-  if (!firebaseUser) {
-    return (
-      <div className="p-5 pt-10">
-        <EmptyState
-          icon={Lock}
-          title={t('signInRequiredTitle')}
-          description={t('signInRequiredBody')}
-          actionLabel={t('login')}
-          onAction={() => navigate('login')}
-        />
-      </div>
-    );
-  }
-
-  if (!isActiveMember) {
-    return (
-      <div className="p-5 pt-10">
-        <EmptyState icon={Lock} title={t('activeRequiredTitle')} description={t('activeRequiredBody')} />
-      </div>
-    );
+  if (!firebaseUser || !isActiveMember) {
+    return <MembersOnlyGate navigate={navigate} title={t('groupChat')} />;
   }
 
   const updateTyping = async (isTyping: boolean) => {

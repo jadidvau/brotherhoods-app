@@ -30,6 +30,7 @@ import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import { useToast } from '../context/ToastContext';
 import { EmptyState } from '../components/EmptyState';
+import { MembersOnlyGate } from '../components/MembersOnlyGate';
 import { CardSkeleton } from '../components/Skeletons';
 import { safeFileName, uploadFileToStorage } from '../services/storageService';
 import type { AppRoute, LedgerEntry } from '../types';
@@ -104,18 +105,8 @@ export function LedgerPage({ navigate }: { navigate: (r: AppRoute) => void }) {
   const filtered = filter === 'all' ? entries : entries.filter((e) => e.type === filter);
   const currency = orgSettings?.currency || '৳';
 
-  if (!firebaseUser) {
-    return (
-      <div className="p-5 pt-10">
-        <EmptyState
-          icon={Lock}
-          title={t('signInRequiredTitle')}
-          description={t('signInRequiredBody')}
-          actionLabel={t('login')}
-          onAction={() => navigate('login')}
-        />
-      </div>
-    );
+  if (!firebaseUser || !isActiveMember) {
+    return <MembersOnlyGate navigate={navigate} title={t('ledger')} showBack />;
   }
 
   if (!canView) {

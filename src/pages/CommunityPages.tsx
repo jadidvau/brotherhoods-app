@@ -39,9 +39,11 @@ import { DEFAULT_LOGO_URL } from '../config/appVersion';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import { useToast } from '../context/ToastContext';
+import { AddNoticeSheet } from '../components/AddNoticeSheet';
 import { Avatar } from '../components/Avatar';
 import { WhatsAppHelpButton } from '../components/WhatsAppHelpButton';
 import { EmptyState } from '../components/EmptyState';
+import { MembersOnlyGate } from '../components/MembersOnlyGate';
 import { NoticeDetailModal, getNoticeCategoryBadge } from '../components/NoticeDetailModal';
 import { CardSkeleton } from '../components/Skeletons';
 import { downloadReceiptPdf } from '../services/pdfService';
@@ -68,42 +70,32 @@ import {
   toLocalDigits,
 } from '../utils/format';
 
-function toDatetimeLocalPlusHours(hours: number): string {
-  const d = new Date(Date.now() + hours * 3600 * 1000);
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
-}
-
 export function NoticesPage({
+  navigate,
   hasActiveTicker = false,
 }: {
   navigate: (r: AppRoute) => void;
   hasActiveTicker?: boolean;
 }) {
-  const { firebaseUser, profile, isAdmin } = useAuth();
+  const { firebaseUser, isAdmin, isActiveMember } = useAuth();
   const { lang, t } = useLanguage();
-  const { showToast } = useToast();
+  const canView = Boolean(firebaseUser && isActiveMember);
   const [notices, setNotices] = useState<NoticeItem[]>([]);
-  const [loading, setLoading] = useState(Boolean(db));
+  const [loading, setLoading] = useState(Boolean(db && canView));
   const [filter, setFilter] = useState<'all' | 'urgent' | 'meeting' | 'event'>('all');
   const [selected, setSelected] = useState<NoticeItem | null>(null);
 
-  // Quick Post Notice modal state (admin)
+  // Full-screen Add Notice sheet state (admin)
   const [showPostModal, setShowPostModal] = useState(false);
-  const [titleEn, setTitleEn] = useState('');
-  const [titleBn, setTitleBn] = useState('');
-  const [bodyEn, setBodyEn] = useState('');
-  const [bodyBn, setBodyBn] = useState('');
-  const [category, setCategory] = useState<'urgent' | 'meeting' | 'event' | 'general'>('general');
-  const [showInTicker, setShowInTicker] = useState(false);
-  const [tickerExpiresAt, setTickerExpiresAt] = useState(() => toDatetimeLocalPlusHours(24));
-  const [saving, setSaving] = useState(false);
 
   useEffect(() => {
-    if (!db) {
+    if (!db || !canView) {
+      setNotices([]);
+      setSelected(null);
       setLoading(false);
       return;
     }
+    setLoading(true);
     return onSnapshot(
       query(collection(db, 'notices'), orderBy('createdAt', 'desc'), limit(50)),
       (snap) => {
@@ -112,75 +104,11 @@ export function NoticesPage({
       },
       () => setLoading(false)
     );
-  }, []);
+  }, [canView]);
 
-  const resetForm = () => {
-    setTitleEn('');
-    setTitleBn('');
-    setBodyEn('');
-    setBodyBn('');
-    setCategory('general');
-    setShowInTicker(false);
-    setTickerExpiresAt(toDatetimeLocalPlusHours(24));
-  };
-
-  const handlePostNotice = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!db || !firebaseUser?.uid || !isAdmin) return;
-    if (!titleEn.trim() || !bodyEn.trim()) {
-      showToast(t('validationRequired'), 'error');
-      return;
-    }
-    let expiresIso: string | null = null;
-    if (showInTicker) {
-      const dt = new Date(tickerExpiresAt);
-      if (!tickerExpiresAt || Number.isNaN(dt.getTime())) {
-        showToast(t('tickerExpiryRequired'), 'error');
-        return;
-      }
-      expiresIso = dt.toISOString();
-    }
-
-    setSaving(true);
-    try {
-      const tEn = titleEn.trim();
-      const tBn = titleBn.trim() || tEn;
-      const bEn = bodyEn.trim();
-      const bBn = bodyBn.trim() || bEn;
-      await addDoc(collection(db, 'notices'), {
-        title: tEn,
-        titleBn: tBn,
-        body: bEn,
-        bodyBn: bBn,
-        category,
-        showInTicker: Boolean(showInTicker),
-        tickerText: null,
-        tickerExpiresAt: showInTicker ? expiresIso : null,
-        createdBy: firebaseUser.uid,
-        createdByName: profile?.fullName || 'Admin',
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-      await addDoc(collection(db, 'notifications'), {
-        targetUid: 'all',
-        titleEn: tEn,
-        titleBn: tBn,
-        bodyEn: bEn.slice(0, 140),
-        bodyBn: bBn.slice(0, 140),
-        category: 'notice',
-        linkTab: 'notices',
-        read: false,
-        createdAt: serverTimestamp(),
-      });
-      showToast(t('noticePublished'), 'success');
-      resetForm();
-      setShowPostModal(false);
-    } catch (err) {
-      showToast(formatFriendlyError(err, lang), 'error');
-    } finally {
-      setSaving(false);
-    }
-  };
+  if (!canView) {
+    return <MembersOnlyGate navigate={navigate} title={t('navNotices')} />;
+  }
 
   const filtered = filter === 'all' ? notices : notices.filter((n) => n.category === filter);
   const now = Date.now();
@@ -261,10 +189,7 @@ export function NoticesPage({
       {isAdmin && (
         <button
           type="button"
-          onClick={() => {
-            resetForm();
-            setShowPostModal(true);
-          }}
+          onClick={() => setShowPostModal(true)}
           aria-label={t('postNotice')}
           title={t('postNotice')}
           className={`fixed right-[max(1rem,calc(50%-240px+1rem))] ${fabBottomClass} z-30 w-13 h-13 rounded-2xl bg-emerald-800 hover:bg-emerald-900 active:scale-95 text-white border border-amber-300/50 shadow-lg shadow-emerald-950/35 flex items-center justify-center transition-all`}
@@ -273,128 +198,10 @@ export function NoticesPage({
         </button>
       )}
 
-      {showPostModal && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          className="fixed inset-0 z-[75] flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-sm overflow-y-auto pt-6"
-          onClick={() => !saving && setShowPostModal(false)}
-        >
-          <form
-            onSubmit={handlePostNotice}
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-[460px] rounded-t-3xl sm:rounded-3xl bg-white dark:bg-slate-900 p-5 space-y-3 animate-sheet-up max-h-[92dvh] overflow-y-auto pb-40 overscroll-contain"
-          >
-            <div className="sticky top-0 z-10 -mx-5 -mt-5 px-5 pt-4 pb-3 bg-white dark:bg-slate-900 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
-              <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">{t('postNotice')}</h2>
-              <button
-                type="button"
-                onClick={() => setShowPostModal(false)}
-                className="w-9 h-9 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center"
-                aria-label={t('close')}
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <input
-              required
-              value={titleEn}
-              onChange={(e) => setTitleEn(e.target.value)}
-              placeholder={lang === 'bn' ? 'শিরোনাম (ইংরেজি) *' : 'Title (EN) *'}
-              className="w-full min-h-[44px] px-4 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm text-slate-900 dark:text-slate-100"
-            />
-            <input
-              value={titleBn}
-              onChange={(e) => setTitleBn(e.target.value)}
-              placeholder={lang === 'bn' ? 'শিরোনাম (বাংলা, ঐচ্ছিক)' : 'Title (BN, optional)'}
-              className="w-full min-h-[44px] px-4 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm text-slate-900 dark:text-slate-100"
-            />
-            <select
-              value={category}
-              onChange={(e) => {
-                const v = e.target.value as 'urgent' | 'meeting' | 'event' | 'general';
-                setCategory(v);
-                if (v === 'urgent' && !showInTicker) {
-                  setShowInTicker(true);
-                  setTickerExpiresAt(toDatetimeLocalPlusHours(24));
-                }
-              }}
-              className="w-full min-h-[44px] px-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm text-slate-900 dark:text-slate-100"
-            >
-              <option value="general">{t('general')}</option>
-              <option value="urgent">{t('urgent')}</option>
-              <option value="meeting">{t('meeting')}</option>
-              <option value="event">{t('event')}</option>
-            </select>
-            <textarea
-              required
-              rows={3}
-              value={bodyEn}
-              onChange={(e) => setBodyEn(e.target.value)}
-              placeholder={lang === 'bn' ? 'নোটিশের বিবরণ (ইংরেজি) *' : 'Notice details (EN) *'}
-              className="w-full p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm text-slate-900 dark:text-slate-100"
-            />
-            <textarea
-              rows={2}
-              value={bodyBn}
-              onChange={(e) => setBodyBn(e.target.value)}
-              placeholder={lang === 'bn' ? 'নোটিশের বিবরণ (বাংলা, ঐচ্ছিক)' : 'Notice details (BN, optional)'}
-              className="w-full p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm text-slate-900 dark:text-slate-100"
-            />
-            <div className="rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 p-3 space-y-2.5">
-              <label className="flex items-center justify-between gap-2 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer">
-                <span>{t('showInTicker')}</span>
-                <input
-                  type="checkbox"
-                  checked={showInTicker}
-                  onChange={(e) => {
-                    const checked = e.target.checked;
-                    setShowInTicker(checked);
-                    if (checked && !tickerExpiresAt) {
-                      setTickerExpiresAt(toDatetimeLocalPlusHours(24));
-                    }
-                  }}
-                  className="w-4 h-4 accent-emerald-700"
-                />
-              </label>
-              {showInTicker && (
-                <div className="space-y-2">
-                  <div className="flex gap-1.5">
-                    {[
-                      { label: '24h', hours: 24 },
-                      { label: '3d', hours: 72 },
-                      { label: '7d', hours: 168 },
-                    ].map((preset) => (
-                      <button
-                        key={preset.label}
-                        type="button"
-                        onClick={() => setTickerExpiresAt(toDatetimeLocalPlusHours(preset.hours))}
-                        className="min-h-[30px] px-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[11px] font-semibold text-slate-700 dark:text-slate-300"
-                      >
-                        +{preset.label}
-                      </button>
-                    ))}
-                  </div>
-                  <input
-                    type="datetime-local"
-                    required={showInTicker}
-                    value={tickerExpiresAt}
-                    onChange={(e) => setTickerExpiresAt(e.target.value)}
-                    className="w-full min-h-[40px] px-3 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-slate-100"
-                  />
-                </div>
-              )}
-            </div>
-            <button
-              type="submit"
-              disabled={saving}
-              className="w-full min-h-[46px] rounded-2xl bg-emerald-800 hover:bg-emerald-900 disabled:opacity-50 text-white text-sm font-semibold transition-colors"
-            >
-              {saving ? t('loading') : t('postNotice')}
-            </button>
-          </form>
-        </div>
-      )}
+      <AddNoticeSheet
+        open={showPostModal}
+        onClose={() => setShowPostModal(false)}
+      />
 
       <NoticeDetailModal notice={selected} onClose={() => setSelected(null)} />
     </div>
@@ -426,11 +233,15 @@ export function EventsPage({
   const [status, setStatus] = useState<'upcoming' | 'past'>('upcoming');
   const [saving, setSaving] = useState(false);
 
+  const canView = Boolean(firebaseUser && isActiveMember);
+
   useEffect(() => {
-    if (!db) {
+    if (!db || !canView) {
+      setEvents([]);
       setLoading(false);
       return;
     }
+    setLoading(true);
     return onSnapshot(
       query(collection(db, 'events'), orderBy('date', 'desc'), limit(50)),
       (snap) => {
@@ -439,7 +250,11 @@ export function EventsPage({
       },
       () => setLoading(false)
     );
-  }, []);
+  }, [canView]);
+
+  if (!canView) {
+    return <MembersOnlyGate navigate={navigate} title={t('events')} showBack />;
+  }
 
   const resetEventForm = () => {
     setTitleEn('');
@@ -935,19 +750,8 @@ export function MembersPage({ navigate }: { navigate: (r: AppRoute) => void }) {
     );
   }, [isActiveMember]);
 
-  if (!firebaseUser) {
-    return (
-      <div className="p-5 pt-10">
-        <EmptyState icon={Lock} title={t('signInRequiredTitle')} description={t('signInRequiredBody')} actionLabel={t('login')} onAction={() => navigate('login')} />
-      </div>
-    );
-  }
-  if (!isActiveMember) {
-    return (
-      <div className="p-5 pt-10">
-        <EmptyState icon={Lock} title={t('activeRequiredTitle')} description={t('activeRequiredBody')} />
-      </div>
-    );
+  if (!firebaseUser || !isActiveMember) {
+    return <MembersOnlyGate navigate={navigate} title={t('members')} showBack />;
   }
 
   const verified = members.filter((m) => m.status === 'active' || m.status === 'inactive');
@@ -1089,14 +893,18 @@ export function GalleryPage({ navigate }: { navigate: (r: AppRoute) => void }) {
 }
 
 export function DirectoryPage({ navigate }: { navigate: (r: AppRoute) => void }) {
+  const { firebaseUser, isActiveMember } = useAuth();
   const { lang, t } = useLanguage();
+  const canView = Boolean(firebaseUser && isActiveMember);
   const [contacts, setContacts] = useState<DirectoryContact[]>([]);
-  const [loading, setLoading] = useState(Boolean(db));
+  const [loading, setLoading] = useState(Boolean(db && canView));
   useEffect(() => {
-    if (!db) {
+    if (!db || !canView) {
+      setContacts([]);
       setLoading(false);
       return;
     }
+    setLoading(true);
     return onSnapshot(
       query(collection(db, 'directory'), limit(100)),
       (s) => {
@@ -1105,7 +913,11 @@ export function DirectoryPage({ navigate }: { navigate: (r: AppRoute) => void })
       },
       () => setLoading(false)
     );
-  }, []);
+  }, [canView]);
+
+  if (!canView) {
+    return <MembersOnlyGate navigate={navigate} title={t('directory')} showBack />;
+  }
 
   return (
     <div className="p-4 pb-8 space-y-4 animate-fade-up">
@@ -1280,31 +1092,33 @@ export function ReceiptsPage({ navigate }: { navigate: (r: AppRoute) => void }) 
 }
 
 export function NotificationsPage({ navigate }: { navigate: (r: AppRoute) => void }) {
-  const { firebaseUser } = useAuth();
+  const { firebaseUser, isActiveMember } = useAuth();
   const { lang, t } = useLanguage();
   const { showToast } = useToast();
   const [items, setItems] = useState<NotificationItem[]>([]);
-  const [loading, setLoading] = useState(Boolean(db));
+  const [loading, setLoading] = useState(Boolean(db && firebaseUser));
 
   useEffect(() => {
-    if (!db) {
+    if (!db || !firebaseUser?.uid) {
+      setItems([]);
       setLoading(false);
       return;
     }
     const firestore = db;
+    setLoading(true);
     const load = async () => {
       try {
         const results: NotificationItem[] = [];
-        const bSnap = await getDocs(
-          query(collection(firestore, 'notifications'), where('targetUid', '==', 'all'), limit(25))
-        );
-        bSnap.forEach((d) => results.push({ id: d.id, ...(d.data() as Omit<NotificationItem, 'id'>) }));
-        if (firebaseUser?.uid) {
-          const pSnap = await getDocs(
-            query(collection(firestore, 'notifications'), where('targetUid', '==', firebaseUser.uid), limit(25))
+        if (isActiveMember) {
+          const bSnap = await getDocs(
+            query(collection(firestore, 'notifications'), where('targetUid', '==', 'all'), limit(25))
           );
-          pSnap.forEach((d) => results.push({ id: d.id, ...(d.data() as Omit<NotificationItem, 'id'>) }));
+          bSnap.forEach((d) => results.push({ id: d.id, ...(d.data() as Omit<NotificationItem, 'id'>) }));
         }
+        const pSnap = await getDocs(
+          query(collection(firestore, 'notifications'), where('targetUid', '==', firebaseUser.uid), limit(25))
+        );
+        pSnap.forEach((d) => results.push({ id: d.id, ...(d.data() as Omit<NotificationItem, 'id'>) }));
         setItems(results);
       } catch {
         setItems([]);
@@ -1313,7 +1127,11 @@ export function NotificationsPage({ navigate }: { navigate: (r: AppRoute) => voi
       }
     };
     void load();
-  }, [firebaseUser?.uid]);
+  }, [firebaseUser?.uid, isActiveMember]);
+
+  if (!firebaseUser) {
+    return <MembersOnlyGate navigate={navigate} title={t('notifications')} showBack />;
+  }
 
   const markAllRead = async () => {
     if (!db || !firebaseUser?.uid) return;

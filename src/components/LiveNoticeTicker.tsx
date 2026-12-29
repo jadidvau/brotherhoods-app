@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { Clock, X } from 'lucide-react';
 import { collection, limit, onSnapshot, orderBy, query } from 'firebase/firestore';
 import { db } from '../config/firebase';
+import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import type { NoticeItem } from '../types';
 import { getNoticeTickerSnippet, getTickerCountdown } from '../utils/noticeUtils';
@@ -30,7 +31,9 @@ export function LiveNoticeTicker({
   onSelectNotice,
   onActiveChange,
 }: LiveNoticeTickerProps) {
+  const { firebaseUser, isActiveMember } = useAuth();
   const { lang, t } = useLanguage();
+  const canAccessTicker = Boolean(firebaseUser && isActiveMember);
   const [notices, setNotices] = useState<NoticeItem[]>([]);
   const [now, setNow] = useState(() => Date.now());
   const [paused, setPaused] = useState(false);
@@ -43,9 +46,12 @@ export function LiveNoticeTicker({
     }
   });
 
-  // Real-time Firestore listener — instantly reflects Admin post/edit/delete
+  // Real-time Firestore listener — strictly for logged-in verified members only
   useEffect(() => {
-    if (!db) return;
+    if (!db || !canAccessTicker) {
+      setNotices([]);
+      return;
+    }
     return onSnapshot(
       query(collection(db, 'notices'), orderBy('createdAt', 'desc'), limit(30)),
       (snap) => {
@@ -61,7 +67,7 @@ export function LiveNoticeTicker({
         setNotices([]);
       }
     );
-  }, []);
+  }, [canAccessTicker]);
 
   // Auto-hide ticker when mobile virtual keyboard is open so typing has room
   useEffect(() => {
@@ -106,7 +112,7 @@ export function LiveNoticeTicker({
   }, [activeItems, now]);
 
   const isDismissed = Boolean(activeSig && dismissedSig === activeSig);
-  const isVisible = !hidden && !keyboardOpen && !isDismissed && activeItems.length > 0;
+  const isVisible = canAccessTicker && !hidden && !keyboardOpen && !isDismissed && activeItems.length > 0;
 
   useEffect(() => {
     onActiveChange(isVisible);
@@ -129,6 +135,10 @@ export function LiveNoticeTicker({
     }, 0);
     return Math.max(18, Math.min(60, Math.round(chars * 0.22)));
   }, [activeItems, lang]);
+
+  if (!canAccessTicker || hidden) {
+    return null;
+  }
 
   return (
     <div

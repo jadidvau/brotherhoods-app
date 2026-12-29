@@ -33,6 +33,7 @@ import { useLanguage } from '../context/LanguageContext';
 import { useTheme } from '../context/ThemeContext';
 import { EmptyState } from '../components/EmptyState';
 import { LocationWeatherCard } from '../components/LocationWeatherCard';
+import { MembersOnlyGate } from '../components/MembersOnlyGate';
 import { PWAInstallButton } from '../components/PWAInstallButton';
 import { WhatsAppHelpButton } from '../components/WhatsAppHelpButton';
 import { CardSkeleton } from '../components/Skeletons';
@@ -74,11 +75,17 @@ export function HomePage({ navigate }: { navigate: (r: AppRoute) => void }) {
   const [override, setOverride] = useState<MemberInstallmentOverride | null>(null);
   const [instRecords, setInstRecords] = useState<InstallmentRecord[]>([]);
 
+  const canViewMemberContent = Boolean(firebaseUser && isActiveMember);
+
   useEffect(() => {
-    if (!db) {
+    if (!db || !canViewMemberContent) {
+      setNotices([]);
+      setEvents([]);
+      setSelectedNotice(null);
       setLoading(false);
       return;
     }
+    setLoading(true);
     const firestore = db;
     const unsubNotices = onSnapshot(
       query(collection(firestore, 'notices'), orderBy('createdAt', 'desc'), limit(3)),
@@ -106,7 +113,7 @@ export function HomePage({ navigate }: { navigate: (r: AppRoute) => void }) {
     return () => {
       unsubNotices();
     };
-  }, []);
+  }, [canViewMemberContent]);
 
   useEffect(() => {
     if (!db || !firebaseUser?.uid || !isActiveMember) {
@@ -151,14 +158,14 @@ export function HomePage({ navigate }: { navigate: (r: AppRoute) => void }) {
       : orgSettings?.name || DEFAULT_BRAND_NAME;
 
   const quickItems: { label: string; route: AppRoute; icon: typeof Users; memberOnly?: boolean }[] = [
-    { label: t('events'), route: 'events', icon: Calendar },
+    { label: t('events'), route: 'events', icon: Calendar, memberOnly: true },
     { label: t('bloodDonors'), route: 'blood', icon: Droplets },
     { label: t('members'), route: 'members', icon: Users, memberOnly: true },
     { label: t('gallery'), route: 'gallery', icon: ImageIcon },
     { label: t('ledger'), route: 'ledger', icon: Wallet, memberOnly: true },
     { label: lang === 'bn' ? 'ঋণ / ধার' : 'Loans', route: 'loans', icon: HandCoins, memberOnly: true },
     { label: t('polls'), route: 'polls', icon: Vote, memberOnly: true },
-    { label: t('directory'), route: 'directory', icon: Phone },
+    { label: t('directory'), route: 'directory', icon: Phone, memberOnly: true },
     { label: t('about'), route: 'about', icon: Info },
   ];
 
@@ -357,11 +364,10 @@ export function HomePage({ navigate }: { navigate: (r: AppRoute) => void }) {
           <div className="grid grid-cols-4 gap-2.5">
             {quickItems.map((item) => {
               const Icon = item.icon;
-              const locked = item.memberOnly && !isActiveMember;
               return (
                 <button
                   key={item.route}
-                  onClick={() => navigate(locked && !firebaseUser ? 'login' : item.route)}
+                  onClick={() => navigate(item.route)}
                   className="flex flex-col items-center gap-2 p-2.5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 hover:border-emerald-600/50 transition-all active:scale-[0.97] min-h-[82px] justify-center"
                 >
                   <div className="w-10 h-10 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 flex items-center justify-center">
@@ -391,7 +397,17 @@ export function HomePage({ navigate }: { navigate: (r: AppRoute) => void }) {
             </button>
           </div>
 
-          {loading ? (
+          {!canViewMemberContent ? (
+            <MembersOnlyGate
+              navigate={navigate}
+              compact
+              compactLabel={
+                lang === 'bn'
+                  ? 'সংগঠনের সাম্প্রতিক নোটিশ দেখতে অনুমোদিত সদস্য হিসেবে লগইন করুন।'
+                  : 'Login as a verified member to view the latest organization notices.'
+              }
+            />
+          ) : loading ? (
             <CardSkeleton rows={2} />
           ) : notices.length === 0 ? (
             <EmptyState icon={Bell} title={t('noNoticesYet')} />
@@ -437,7 +453,17 @@ export function HomePage({ navigate }: { navigate: (r: AppRoute) => void }) {
               <ChevronRight className="w-3.5 h-3.5" />
             </button>
           </div>
-          {loading ? (
+          {!canViewMemberContent ? (
+            <MembersOnlyGate
+              navigate={navigate}
+              compact
+              compactLabel={
+                lang === 'bn'
+                  ? 'আসন্ন ইভেন্ট ও মিটিংয়ের সময়সূচি দেখতে লগইন করুন।'
+                  : 'Login as a verified member to view upcoming events and meetings.'
+              }
+            />
+          ) : loading ? (
             <CardSkeleton rows={1} />
           ) : events.length === 0 ? (
             <EmptyState icon={Calendar} title={t('noEventsYet')} />

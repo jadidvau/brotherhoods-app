@@ -17,6 +17,7 @@ import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import { useToast } from '../context/ToastContext';
 import { EmptyState } from '../components/EmptyState';
+import { MembersOnlyGate } from '../components/MembersOnlyGate';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { CardSkeleton } from '../components/Skeletons';
 import type { AppRoute, PollItem } from '../types';
@@ -86,26 +87,8 @@ export function PollsPage({
     return () => unsubs.forEach((u) => u());
   }, [firebaseUser?.uid, polls.length]);
 
-  if (!firebaseUser) {
-    return (
-      <div className="p-5 pt-10">
-        <EmptyState
-          icon={Lock}
-          title={t('signInRequiredTitle')}
-          description={t('signInRequiredBody')}
-          actionLabel={t('login')}
-          onAction={() => navigate('login')}
-        />
-      </div>
-    );
-  }
-
-  if (!isActiveMember) {
-    return (
-      <div className="p-5 pt-10">
-        <EmptyState icon={Lock} title={t('activeRequiredTitle')} description={t('activeRequiredBody')} />
-      </div>
-    );
+  if (!firebaseUser || !isActiveMember) {
+    return <MembersOnlyGate navigate={navigate} title={t('polls')} showBack />;
   }
 
   const castVote = async (poll: PollItem, optionId: string) => {
