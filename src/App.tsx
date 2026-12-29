@@ -28,7 +28,7 @@ import {
   checkForRemoteUpdate,
   dismissRelease,
   type UpdateCheckResult,
-} from './services/updaterService';
+} from './services/updateService';
 import { getChatBubbleEnabled } from './utils/chatPreferences';
 import type { AppRoute, EventItem, LoanRequest, NoticeItem, RemoteRelease } from './types';
 
@@ -58,7 +58,7 @@ import {
 } from './pages/CommunityPages';
 
 const SPLASH_SEEN_KEY = 'bh_splash_seen';
-const AUTO_UPDATE_THROTTLE_MS = 3 * 60 * 1000;
+const AUTO_UPDATE_DEDUPE_MS = 1500;
 
 function AppShell() {
   const { authReady, isActiveMember, isAdmin } = useAuth();
@@ -138,7 +138,9 @@ function AppShell() {
         return;
       }
       if (releaseRef.current) {
-        setAvailableRelease(null);
+        if (!releaseRef.current.forceUpdate) {
+          setAvailableRelease(null);
+        }
         return;
       }
       const next = (e.state as { route?: AppRoute } | null)?.route;
@@ -152,16 +154,16 @@ function AppShell() {
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
 
-  const runAutoUpdateCheck = useCallback(async (respectThrottle = false) => {
+  const runAutoUpdateCheck = useCallback(async (respectDedupe = false) => {
     if (!isFirebaseConfigured) return;
     const now = Date.now();
-    if (respectThrottle && now - lastAutoCheckMsRef.current < AUTO_UPDATE_THROTTLE_MS) {
+    if (respectDedupe && now - lastAutoCheckMsRef.current < AUTO_UPDATE_DEDUPE_MS) {
       return;
     }
     lastAutoCheckMsRef.current = now;
     const res = await checkForRemoteUpdate({ manual: false });
     setLastUpdateCheck(res);
-    if (res.hasUpdate && res.release && !res.dismissed) {
+    if (res.hasUpdate && res.release && (!res.dismissed || res.release.forceUpdate)) {
       setAvailableRelease(res.release);
     }
   }, []);
@@ -221,8 +223,8 @@ function AppShell() {
           if (releaseRef.current) {
             if (!releaseRef.current.forceUpdate) {
               dismissRelease(releaseRef.current.tagName);
+              setAvailableRelease(null);
             }
-            setAvailableRelease(null);
             return;
           }
           const current = routeRef.current;

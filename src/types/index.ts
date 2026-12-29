@@ -443,7 +443,7 @@ export interface RemoteRelease {
   releaseNotesBn?: string;
   forceUpdate?: boolean;
   releasedAt?: unknown;
-  source?: 'github';
+  source?: 'github' | 'jsdelivr' | 'raw' | 'release';
   isDebugBuild?: boolean;
   htmlUrl?: string;
 }

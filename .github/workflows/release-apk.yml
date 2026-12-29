@@ -22,8 +22,12 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          ref: main
+          token: ${{ secrets.GITHUB_TOKEN }}
+          fetch-depth: 0
 
-      - name: Set up Node.js 20
+      - name: Set up Node.js 24
         uses: actions/setup-node@v4
         with:
           node-version: '24'
@@ -344,6 +348,28 @@ jobs:
         if: always()
         run: rm -f android/app/release.keystore
 
+      - name: Generate latest.json update manifest
+        env:
+          VERSION_NAME: ${{ steps.app_ver.outputs.version_name }}
+          VERSION_CODE: ${{ steps.app_ver.outputs.version_code }}
+          RELEASE_TAG: ${{ steps.app_ver.outputs.release_tag }}
+          APK_FILE: ${{ steps.build_apk.outputs.apk_file }}
+          REPO: ${{ github.repository }}
+        run: |
+          node -e "
+            const fs = require('fs');
+            const manifest = {
+              version: process.env.VERSION_NAME,
+              buildCode: Number(process.env.VERSION_CODE),
+              tag: process.env.RELEASE_TAG,
+              apkUrl: 'https://github.com/' + process.env.REPO + '/releases/download/' + process.env.RELEASE_TAG + '/' + process.env.APK_FILE,
+              forceUpdate: true,
+              notes: \"Latest Brotherhood'S update\"
+            };
+            fs.writeFileSync('latest.json', JSON.stringify(manifest, null, 2) + '\n');
+            console.log(fs.readFileSync('latest.json', 'utf8'));
+          "
+
       - name: Upload APK as workflow artifact
         uses: actions/upload-artifact@v4
         with:
@@ -351,7 +377,7 @@ jobs:
           path: ${{ steps.build_apk.outputs.apk_file }}
           retention-days: 30
 
-      - name: Publish APK to GitHub Releases
+      - name: Publish APK & latest.json to GitHub Releases
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.app_ver.outputs.release_tag }}
@@ -366,7 +392,22 @@ jobs:
               `https://github.com/${{ github.repository }}/releases/download/${{ steps.app_ver.outputs.release_tag }}/${{ steps.build_apk.outputs.apk_file }}`
 
             ${{ steps.build_apk.outputs.warning_block }}
-          files: ${{ steps.build_apk.outputs.apk_file }}
+          files: |
+            ${{ steps.build_apk.outputs.apk_file }}
+            latest.json
           make_latest: 'true'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Commit latest.json back to main [skip ci]
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add latest.json
+          if git diff --cached --quiet; then
+            echo "latest.json is already up to date."
+            exit 0
+          fi
+          git commit -m "chore(release): update latest.json to ${{ steps.app_ver.outputs.release_tag }} [skip ci]"
+          git pull --rebase origin main || true
+          git push origin HEAD:main

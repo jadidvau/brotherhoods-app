@@ -37,7 +37,7 @@ import { MonthlyStatementCard } from '../components/MonthlyStatementCard';
 import { PWAInstallButton } from '../components/PWAInstallButton';
 import { WhatsAppHelpButton } from '../components/WhatsAppHelpButton';
 import { chatHead } from '../plugins/chatHead';
-import { checkForRemoteUpdate, type UpdateCheckResult } from '../services/updaterService';
+import { checkForRemoteUpdate, type UpdateCheckResult } from '../services/updateService';
 import { safeFileName, uploadFileToStorage } from '../services/storageService';
 import type { AppRoute, BloodGroup, RemoteRelease } from '../types';
 import {
@@ -242,7 +242,7 @@ export function ProfilePage({
       setUpdateCheck(res);
       onUpdateCheckResult?.(res);
       if (res.status === 'error') {
-        showToast(t('couldNotCheckUpdates'), 'error');
+        showToast(`${t('couldNotCheckUpdates')}${res.error ? `: ${res.error}` : ''}`, 'error');
       } else if (res.hasUpdate && res.release) {
         onUpdateFound(res.release);
       } else {
@@ -254,11 +254,11 @@ export function ProfilePage({
         status: 'error',
         hasUpdate: false,
         release: null,
-        error: 'Could not check for updates right now.',
+        error: 'Network error',
       };
       setUpdateCheck(failed);
       onUpdateCheckResult?.(failed);
-      showToast(t('couldNotCheckUpdates'), 'error');
+      showToast(`${t('couldNotCheckUpdates')}: Network error`, 'error');
     } finally {
       setCheckingUpdate(false);
     }
@@ -266,9 +266,11 @@ export function ProfilePage({
 
   const formatDetectedUpdateLine = (): string | null => {
     if (!updateCheck) return null;
-    if (updateCheck.status === 'error') return t('couldNotCheckUpdates');
+    if (updateCheck.status === 'error') {
+      return updateCheck.error || t('couldNotCheckUpdates');
+    }
     if (updateCheck.release) {
-      return `${t('latestVersion')}: ${updateCheck.release.tagName} (${t('updateSourceGithub')})`;
+      return `${t('latestVersion')}: ${updateCheck.release.tagName}`;
     }
     if (updateCheck.status === 'up_to_date') return t('upToDate');
     return null;
