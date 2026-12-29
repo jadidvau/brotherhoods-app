@@ -30,6 +30,7 @@ import {
   type UpdateCheckResult,
 } from './services/updateService';
 import { getChatBubbleEnabled } from './utils/chatPreferences';
+import { playCrystalChime } from './utils/notificationSound';
 import type { AppRoute, EventItem, LoanRequest, NoticeItem, RemoteRelease } from './types';
 
 import { FirebaseSetupScreen } from './pages/FirebaseSetupScreen';
@@ -78,6 +79,7 @@ function AppShell() {
   const [tickerNotice, setTickerNotice] = useState<NoticeItem | null>(null);
   const [developerOrigin, setDeveloperOrigin] = useState<AppRoute>('profile');
   const [unseenNoticesCount, setUnseenNoticesCount] = useState(0);
+  const [hasUnreadMention, setHasUnreadMention] = useState(false);
   const [pendingLoansCount, setPendingLoansCount] = useState(0);
   const [bootFallbackReady, setBootFallbackReady] = useState(false);
 
@@ -120,6 +122,9 @@ function AppShell() {
     setTickerNotice(null);
     if (r === 'notices') {
       setUnseenNoticesCount(0);
+    }
+    if (r === 'chat') {
+      setHasUnreadMention(false);
     }
     if (r === 'developer' && routeRef.current !== 'developer') {
       setDeveloperOrigin(routeRef.current === 'about' ? 'about' : 'profile');
@@ -315,6 +320,7 @@ function AppShell() {
       setTickerNotice(null);
       setHasActiveTicker(false);
       setUnseenNoticesCount(0);
+      setHasUnreadMention(false);
     }
   }, [canViewMemberContent]);
 
@@ -356,6 +362,7 @@ function AppShell() {
             setUnseenNoticesCount((c) => c + 1);
           }
           const isBn = langRef.current === 'bn';
+          playCrystalChime(false);
           void showPhoneAlert({
             title: isBn ? `নতুন নোটিশ: ${data.titleBn || data.title}` : `New Notice: ${data.title}`,
             body: (isBn ? data.bodyBn || data.body : data.body || '').slice(0, 140),
@@ -385,6 +392,7 @@ function AppShell() {
           if (createdMs > 0 && createdMs < bootMsRef.current - 5000) return;
 
           const isBn = langRef.current === 'bn';
+          playCrystalChime(false);
           void showPhoneAlert({
             title: isBn ? `নতুন মিটিং / ইভেন্ট` : `New Event / Meeting`,
             body: `${isBn ? data.titleBn || data.title : data.title}${data.date ? ` · ${data.date}` : ''}`,
@@ -431,6 +439,7 @@ function AppShell() {
           const data = change.doc.data() as LoanRequest;
           if (data.status !== 'pending') return;
           const isBn = langRef.current === 'bn';
+          playCrystalChime(false);
           void showPhoneAlert({
             title: isBn ? 'নতুন ঋণের আবেদন' : 'New Loan Request',
             body: `${data.memberName} — ৳${data.amount} (${data.durationMonths}m)`,
@@ -569,6 +578,7 @@ function AppShell() {
           onUnreadCountChange={(count) => {
             latestUnreadRef.current = count;
           }}
+          onUnreadMentionChange={setHasUnreadMention}
         />
 
         {!hideBottomNav && (
@@ -614,6 +624,14 @@ function AppShell() {
                         className={`w-5 h-5 transition-transform duration-200 ${active ? '-translate-y-0.5' : ''}`}
                         strokeWidth={active ? 2.4 : 1.9}
                       />
+                      {item.id === 'chat' && hasUnreadMention && (
+                        <span
+                          aria-label="Unread mention"
+                          className="absolute -top-1.5 -right-2 min-w-[16px] h-4 px-1 rounded-full bg-amber-400 text-emerald-950 text-[10px] font-black flex items-center justify-center leading-none shadow-xs animate-pulse"
+                        >
+                          @
+                        </span>
+                      )}
                       {badgeCount > 0 && (
                         <span className="absolute -top-1.5 -right-2 min-w-[16px] h-4 px-1 rounded-full bg-rose-600 text-white text-[9px] font-bold flex items-center justify-center leading-none">
                           {badgeCount > 9 ? '9+' : badgeCount}

@@ -1,3 +1,5 @@
+import { playCrystalChime } from './notificationSound';
+
 export interface BubblePosition {
   side: 'left' | 'right';
   /** Normalized vertical ratio from 0.12 (near top) to 0.78 (above bottom nav) */
@@ -105,34 +107,9 @@ export function subscribeChatPrefs(cb: () => void): () => void {
   };
 }
 
-/** Gentle synthesized chime using Web Audio API (no external audio asset needed). */
+/** Crisp iPhone-style synthesized crystal chime via Web Audio API. */
 export function playSubtleMessageChime(): void {
-  try {
-    const AudioCtx =
-      window.AudioContext ||
-      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-    if (!AudioCtx) return;
-    const ctx = new AudioCtx();
-    if (ctx.state === 'suspended') {
-      void ctx.close();
-      return;
-    }
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(660, ctx.currentTime);
-    osc.frequency.exponentialRampToValueAtTime(880, ctx.currentTime + 0.08);
-    gain.gain.setValueAtTime(0.0001, ctx.currentTime);
-    gain.gain.exponentialRampToValueAtTime(0.06, ctx.currentTime + 0.02);
-    gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.18);
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-    osc.start(ctx.currentTime);
-    osc.stop(ctx.currentTime + 0.19);
-    window.setTimeout(() => void ctx.close(), 300);
-  } catch {
-    // ignore blocked autoplay
-  }
+  playCrystalChime(false);
 }
 
 export function triggerSubtleVibrate(): void {

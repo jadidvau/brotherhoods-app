@@ -413,6 +413,7 @@ export interface ChatMessage {
     type: string;
   } | null;
   reactions?: Record<string, string[]>;
+  mentions?: string[];
   edited?: boolean;
   deleted?: boolean;
   seenByCount?: number;

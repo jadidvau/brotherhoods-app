@@ -325,7 +325,8 @@ service cloud.firestore {
         && isOptStr(data, 'metaSubtitle', 400)
         && isOptStr(data, 'senderName', 120)
         && isOptStr(data, 'senderDesignation', 100)
-        && isOptStr(data, 'senderPhotoUrl', 600);
+        && isOptStr(data, 'senderPhotoUrl', 600)
+        && (!('mentions' in data) || (data.mentions is list && data.mentions.size() <= 100));
     }
 
     function isValidNotification(data) {

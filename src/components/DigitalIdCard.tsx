@@ -1,8 +1,9 @@
-import { useRef } from 'react';
+import { useRef, useState } from 'react';
 import { QRCodeCanvas } from 'qrcode.react';
-import { Award, Download, ShieldCheck } from 'lucide-react';
+import { Award, Download, Loader2, ShieldCheck } from 'lucide-react';
 import { DEFAULT_LOGO_URL } from '../config/appVersion';
 import { useLanguage } from '../context/LanguageContext';
+import { useToast } from '../context/ToastContext';
 import { downloadMemberIdCardPdf } from '../services/pdfService';
 import type { OrganizationSettings, UserProfile } from '../types';
 import { formatDate } from '../utils/format';
@@ -15,11 +16,32 @@ interface DigitalIdCardProps {
 
 export function DigitalIdCard({ user, org }: DigitalIdCardProps) {
   const { lang, t } = useLanguage();
+  const { showToast } = useToast();
   const qrWrapRef = useRef<HTMLDivElement>(null);
+  const [generatingPdf, setGeneratingPdf] = useState(false);
 
   const handleDownload = async () => {
-    const canvas = qrWrapRef.current?.querySelector('canvas') ?? null;
-    await downloadMemberIdCardPdf(user, org, canvas);
+    if (generatingPdf) return;
+    setGeneratingPdf(true);
+    try {
+      const canvas = qrWrapRef.current?.querySelector('canvas') ?? null;
+      const res = await downloadMemberIdCardPdf(user, org, canvas, lang);
+      showToast(
+        lang === 'bn'
+          ? `PDF সংরক্ষিত হয়েছে: ${res.filename}`
+          : `PDF saved: ${res.filename}`,
+        'success'
+      );
+    } catch {
+      showToast(
+        lang === 'bn'
+          ? 'আইডি কার্ড PDF তৈরি করা যায়নি।'
+          : 'Could not generate ID card PDF.',
+        'error'
+      );
+    } finally {
+      setGeneratingPdf(false);
+    }
   };
 
   const qrPayload = JSON.stringify({
@@ -104,10 +126,20 @@ export function DigitalIdCard({ user, org }: DigitalIdCardProps) {
 
       <button
         onClick={() => void handleDownload()}
-        className="w-full min-h-[44px] rounded-xl bg-emerald-800 hover:bg-emerald-900 text-white text-sm font-semibold flex items-center justify-center gap-2 transition-all active:scale-[0.98]"
+        disabled={generatingPdf}
+        className="w-full min-h-[44px] rounded-xl bg-emerald-800 hover:bg-emerald-900 disabled:opacity-65 text-white text-sm font-semibold flex items-center justify-center gap-2 transition-all active:scale-[0.98]"
       >
-        <Download className="w-4 h-4" />
-        {t('downloadIdPdf')}
+        {generatingPdf ? (
+          <>
+            <Loader2 className="w-4 h-4 animate-spin" />
+            {lang === 'bn' ? 'PDF তৈরি হচ্ছে...' : 'Generating PDF...'}
+          </>
+        ) : (
+          <>
+            <Download className="w-4 h-4" />
+            {t('downloadIdPdf')}
+          </>
+        )}
       </button>
     </div>
   );

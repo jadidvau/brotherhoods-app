@@ -1024,6 +1024,7 @@ export function ReceiptsPage({ navigate }: { navigate: (r: AppRoute) => void }) 
   const { showToast } = useToast();
   const [receipts, setReceipts] = useState<ReceiptRecord[]>([]);
   const [loading, setLoading] = useState(Boolean(db && firebaseUser?.uid));
+  const [downloadingId, setDownloadingId] = useState<string | null>(null);
 
   useEffect(() => {
     if (!db || !firebaseUser?.uid) {
@@ -1040,12 +1041,22 @@ export function ReceiptsPage({ navigate }: { navigate: (r: AppRoute) => void }) 
     );
   }, [firebaseUser?.uid]);
 
-  const handleDownload = (rc: ReceiptRecord) => {
+  const handleDownload = async (rc: ReceiptRecord) => {
+    const key = rc.id || rc.receiptNumber;
+    if (downloadingId) return;
+    setDownloadingId(key);
     try {
-      downloadReceiptPdf(rc, orgSettings);
-      showToast(lang === 'bn' ? 'রসিদ ডাউনলোড হচ্ছে...' : 'Downloading receipt PDF...', 'success');
+      const res = await downloadReceiptPdf(rc, orgSettings, lang);
+      showToast(
+        lang === 'bn'
+          ? `PDF সংরক্ষিত হয়েছে: ${res.filename}`
+          : `PDF saved: ${res.filename}`,
+        'success'
+      );
     } catch (err) {
       showToast(formatFriendlyError(err, lang, 'Could not download receipt PDF.'), 'error');
+    } finally {
+      setDownloadingId(null);
     }
   };
 
@@ -1065,26 +1076,32 @@ export function ReceiptsPage({ navigate }: { navigate: (r: AppRoute) => void }) 
         <EmptyState icon={Receipt} title={t('noReceiptsYet')} />
       ) : (
         <div className="space-y-3">
-          {receipts.map((rc) => (
-            <div key={rc.id} className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 flex items-center justify-between gap-3">
-              <div className="space-y-0.5 min-w-0">
-                <div className="text-sm font-bold font-mono-data text-emerald-800 dark:text-emerald-300 truncate">
-                  {rc.receiptNumber}
+          {receipts.map((rc) => {
+            const isBusy = downloadingId === (rc.id || rc.receiptNumber);
+            return (
+              <div key={rc.id} className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 flex items-center justify-between gap-3">
+                <div className="space-y-0.5 min-w-0">
+                  <div className="text-sm font-bold font-mono-data text-emerald-800 dark:text-emerald-300 truncate">
+                    {rc.receiptNumber}
+                  </div>
+                  <div className="text-xs text-slate-600 dark:text-slate-400 tabular-nums">
+                    {formatCurrency(rc.totalPaid, orgSettings?.currency || '৳', lang)} · {rc.method.toUpperCase()}
+                  </div>
+                  <div className="text-[11px] text-slate-500">{formatDate(rc.issuedAt, lang)}</div>
                 </div>
-                <div className="text-xs text-slate-600 dark:text-slate-400 tabular-nums">
-                  {formatCurrency(rc.totalPaid, orgSettings?.currency || '৳', lang)} · {rc.method.toUpperCase()}
-                </div>
-                <div className="text-[11px] text-slate-500">{formatDate(rc.issuedAt, lang)}</div>
+                <button
+                  onClick={() => void handleDownload(rc)}
+                  disabled={Boolean(downloadingId)}
+                  className="min-h-[40px] px-3.5 rounded-xl bg-emerald-800 hover:bg-emerald-900 disabled:opacity-65 text-white text-xs font-semibold flex items-center gap-1.5 shrink-0"
+                >
+                  <Download className={`w-3.5 h-3.5 ${isBusy ? 'animate-pulse' : ''}`} />
+                  {isBusy
+                    ? lang === 'bn' ? 'PDF তৈরি হচ্ছে...' : 'Generating PDF...'
+                    : t('downloadPdf')}
+                </button>
               </div>
-              <button
-                onClick={() => handleDownload(rc)}
-                className="min-h-[40px] px-3.5 rounded-xl bg-emerald-800 text-white text-xs font-semibold flex items-center gap-1.5 shrink-0"
-              >
-                <Download className="w-3.5 h-3.5" />
-                {t('downloadPdf')}
-              </button>
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
     </div>

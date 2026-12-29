@@ -22,7 +22,8 @@ import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import { useToast } from '../context/ToastContext';
 import { chatHead } from '../plugins/chatHead';
-import type { AppRoute, ChatGroup, ChatMessage } from '../types';
+import { showMentionAlert } from '../services/localNotificationService';
+import type { AppRoute, ChatGroup, ChatGroupMember, ChatMessage } from '../types';
 import {
   getChatBubbleAlertsEnabled,
   getChatBubbleEnabled,
@@ -38,6 +39,11 @@ import {
 } from '../utils/chatPreferences';
 import { formatTime } from '../utils/format';
 import { formatFriendlyError } from '../utils/firestoreErrors';
+import {
+  hasMentionForUser,
+  parseTextWithMentions,
+  resolveMentionsForMessage,
+} from '../utils/mentionUtils';
 
 const QUICK_EMOJIS = ['👍', '❤️', '😂', '🤲', '✅'];
 const BUBBLE_SIZE = 56;
@@ -47,6 +53,7 @@ interface FloatingChatBubbleProps {
   currentRoute: AppRoute;
   navigate: (r: AppRoute) => void;
   onUnreadCountChange?: (count: number) => void;
+  onUnreadMentionChange?: (hasMention: boolean) => void;
 }
 
 function toMillis(ts: unknown): number {
@@ -80,6 +87,7 @@ export function FloatingChatBubble({
   currentRoute,
   navigate,
   onUnreadCountChange,
+  onUnreadMentionChange,
 }: FloatingChatBubbleProps) {
   const { firebaseUser, profile, isActiveMember, isAdmin, orgSettings } = useAuth();
   const { lang, t } = useLanguage();
@@ -94,7 +102,9 @@ export function FloatingChatBubble({
   const [groups, setGroups] = useState<ChatGroup[]>([]);
   const [activeGroupId, setActiveGroupId] = useState<string>('');
   const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [groupMembers, setGroupMembers] = useState<ChatGroupMember[]>([]);
   const [unreadCount, setUnreadCount] = useState(0);
+  const [hasUnreadMention, setHasUnreadMention] = useState(false);
   const [previewMsg, setPreviewMsg] = useState<ChatMessage | null>(null);
 
   const [open, setOpen] = useState(false);
@@ -167,9 +177,11 @@ export function FloatingChatBubble({
 
   useEffect(() => {
     const safeCount = isActiveMember ? unreadCount : 0;
+    const safeMention = isActiveMember ? hasUnreadMention : false;
     onUnreadCountChange?.(safeCount);
+    onUnreadMentionChange?.(safeMention);
     void chatHead.updateBadge({ unreadCount: safeCount });
-  }, [unreadCount, isActiveMember, onUnreadCountChange]);
+  }, [unreadCount, hasUnreadMention, isActiveMember, onUnreadCountChange, onUnreadMentionChange]);
 
   // Load real Firestore groups for verified/active members only
   useEffect(() => {
@@ -207,15 +219,37 @@ export function FloatingChatBubble({
       const latestMs = messages.reduce((max, m) => Math.max(max, toMillis(m.createdAt)), Date.now());
       setLastSeenGroupMs(firebaseUser.uid, activeGroupId, latestMs);
       setUnreadCount(0);
+      setHasUnreadMention(false);
       setPreviewMsg(null);
     }
   }, [currentRoute, open, firebaseUser?.uid, activeGroupId, messages]);
+
+  // Listen to member roster for accurate mention pill highlighting & resolution
+  useEffect(() => {
+    if (!db || !firebaseUser?.uid || !isActiveMember || !activeGroupId) {
+      setGroupMembers([]);
+      return;
+    }
+    return onSnapshot(
+      query(collection(db, 'groups', activeGroupId, 'members'), limit(200)),
+      (snap) => {
+        setGroupMembers(snap.docs.map((d) => d.data() as ChatGroupMember));
+      },
+      () => {}
+    );
+  }, [firebaseUser?.uid, isActiveMember, activeGroupId]);
+
+  const knownMemberNames = useMemo(
+    () => groupMembers.map((m) => m.memberName).filter(Boolean),
+    [groupMembers]
+  );
 
   // Listen to recent real Firestore messages for active group
   useEffect(() => {
     if (!db || !firebaseUser?.uid || !isActiveMember || !activeGroupId) {
       setMessages([]);
       setUnreadCount(0);
+      setHasUnreadMention(false);
       return;
     }
     initialLoadDoneRef.current = false;
@@ -235,17 +269,21 @@ export function FloatingChatBubble({
           const newestMs = list.reduce((m, x) => Math.max(m, toMillis(x.createdAt)), Date.now());
           setLastSeenGroupMs(firebaseUser.uid, activeGroupId, newestMs);
           setUnreadCount(0);
+          setHasUnreadMention(false);
         } else {
           const unread = list.filter(
             (m) => m.senderId !== firebaseUser.uid && !m.deleted && toMillis(m.createdAt) > lastSeen
           );
           setUnreadCount(unread.length);
+          const unreadMentions = unread.filter((m) => hasMentionForUser(m, firebaseUser.uid));
+          setHasUnreadMention(unreadMentions.length > 0);
 
-          // Live arrival preview + subtle chime/vibration (never on initial snapshot)
+          // Live arrival preview + crystal chime/vibration + targeted mention banner (never on initial snapshot)
           if (initialLoadDoneRef.current && unread.length > 0) {
             const newest = unread[unread.length - 1];
             if (newest.id && newest.id !== lastNotifiedMsgIdRef.current) {
               lastNotifiedMsgIdRef.current = newest.id;
+              const isMention = hasMentionForUser(newest, firebaseUser.uid);
               setPreviewMsg(newest);
               if (previewTimerRef.current) window.clearTimeout(previewTimerRef.current);
               previewTimerRef.current = window.setTimeout(() => setPreviewMsg(null), 5000);
@@ -253,6 +291,14 @@ export function FloatingChatBubble({
               if (alertsEnabled) {
                 playSubtleMessageChime();
                 triggerSubtleVibrate();
+              }
+
+              if (isMention) {
+                void showMentionAlert({
+                  senderName: newest.senderName || t('groupChat'),
+                  preview: getPreviewSnippet(newest, lang),
+                  lang,
+                });
               }
 
               // Browser Notification when hidden and permission granted
@@ -263,10 +309,17 @@ export function FloatingChatBubble({
                 Notification.permission === 'granted'
               ) {
                 try {
-                  new Notification(newest.senderName || t('groupChat'), {
-                    body: getPreviewSnippet(newest, lang),
-                    icon: orgSettings?.logoUrl || DEFAULT_LOGO_URL,
-                  });
+                  new Notification(
+                    isMention
+                      ? lang === 'bn'
+                        ? `${newest.senderName || 'সদস্য'} আপনাকে মেনশন করেছেন`
+                        : `${newest.senderName || 'Member'} mentioned you`
+                      : newest.senderName || t('groupChat'),
+                    {
+                      body: getPreviewSnippet(newest, lang),
+                      icon: orgSettings?.logoUrl || DEFAULT_LOGO_URL,
+                    }
+                  );
                 } catch {
                   // ignore unsupported Notification constructor inside WebView
                 }
@@ -395,6 +448,10 @@ export function FloatingChatBubble({
     if (!body) return;
     setSending(true);
     try {
+      const mentions = resolveMentionsForMessage(
+        body,
+        groupMembers.map((m) => ({ uid: m.uid, name: m.memberName }))
+      );
       await addDoc(collection(db, 'groups', activeGroup.id, 'messages'), {
         groupId: activeGroup.id,
         senderId: firebaseUser.uid,
@@ -403,6 +460,7 @@ export function FloatingChatBubble({
         senderPhotoUrl: profile?.photoUrl || null,
         type: 'text',
         text: body,
+        mentions,
         replyTo: null,
         reactions: {},
         edited: false,
@@ -533,6 +591,12 @@ export function FloatingChatBubble({
             </span>
           </div>
 
+          {hasUnreadMention && (
+            <span className="absolute -top-1 -left-1 w-5 h-5 rounded-full bg-amber-400 text-emerald-950 text-[11px] font-black flex items-center justify-center border-2 border-white dark:border-slate-950 shadow-sm animate-bounce">
+              @
+            </span>
+          )}
+
           {unreadCount > 0 && (
             <span className="absolute -top-1 -right-1 min-w-[20px] h-5 px-1.5 rounded-full bg-rose-600 text-white text-[10px] font-bold flex items-center justify-center border-2 border-white dark:border-slate-950 shadow-sm tabular-nums animate-pulse">
               {unreadCount > 99 ? '99+' : unreadCount}
@@ -650,7 +714,26 @@ export function FloatingChatBubble({
                           {msg.deleted ? (
                             <span className="italic opacity-70">{getPreviewSnippet(msg, lang)}</span>
                           ) : msg.type === 'text' ? (
-                            msg.text
+                            parseTextWithMentions(msg.text || '', knownMemberNames).map((seg, i) =>
+                              seg.isMention ? (
+                                <span
+                                  key={`${i}-${seg.text}`}
+                                  className={`inline-block rounded px-1 font-bold ${
+                                    seg.isEveryone
+                                      ? isMine
+                                        ? 'bg-amber-400 text-emerald-950'
+                                        : 'bg-amber-100 text-amber-900 dark:bg-amber-500/25 dark:text-amber-200'
+                                      : isMine
+                                        ? 'bg-amber-300/25 text-amber-200'
+                                        : 'bg-emerald-100 text-emerald-900 dark:bg-emerald-500/20 dark:text-emerald-200'
+                                  }`}
+                                >
+                                  {seg.text}
+                                </span>
+                              ) : (
+                                <React.Fragment key={i}>{seg.text}</React.Fragment>
+                              )
+                            )
                           ) : (
                             getPreviewSnippet(msg, lang)
                           )}

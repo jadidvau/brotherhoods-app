@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import {
   Download,
   FileSpreadsheet,
+  Loader2,
   Lock,
   Shield,
   Users,
@@ -11,6 +12,7 @@ import { collection, limit, onSnapshot, query, where } from 'firebase/firestore'
 import { db } from '../config/firebase';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
+import { useToast } from '../context/ToastContext';
 import {
   downloadAdminMonthlyReportPdf,
   downloadPersonalStatementPdf,
@@ -22,12 +24,14 @@ import { formatBillingMonth, getCurrentBillingMonth } from '../utils/loanUtils';
 export function MonthlyStatementCard() {
   const { firebaseUser, profile, isAdmin, isActiveMember, orgSettings } = useAuth();
   const { lang } = useLanguage();
+  const { showToast } = useToast();
   const currency = orgSettings?.currency || '৳';
 
   const [selectedMonth, setSelectedMonth] = useState<string>(() => getCurrentBillingMonth());
   const [viewMode, setViewMode] = useState<'personal' | 'org'>('personal');
   const [deposits, setDeposits] = useState<InstallmentRecord[]>([]);
   const [loans, setLoans] = useState<LoanRequest[]>([]);
+  const [generatingPdf, setGeneratingPdf] = useState(false);
 
   // Strict privacy: regular members query ONLY their own records; admins may inspect org totals
   useEffect(() => {
@@ -144,38 +148,56 @@ export function MonthlyStatementCard() {
 
   if (!firebaseUser || !profile || !isActiveMember) return null;
 
-  const handleDownloadPdf = () => {
-    if (isAdmin && viewMode === 'org') {
-      downloadAdminMonthlyReportPdf({
-        org: orgSettings,
-        billingMonth: selectedMonth,
-        grandMonthlyTotal: monthlySum,
-        grandCumulativeTotal: cumulativeSum,
-        activeLoanTotal: activeLoanBalance,
-        rows: memberBreakdown,
-      });
-      return;
-    }
+  const handleDownloadPdf = async () => {
+    if (generatingPdf) return;
+    setGeneratingPdf(true);
+    try {
+      const res =
+        isAdmin && viewMode === 'org'
+          ? await downloadAdminMonthlyReportPdf({
+              org: orgSettings,
+              billingMonth: selectedMonth,
+              grandMonthlyTotal: monthlySum,
+              grandCumulativeTotal: cumulativeSum,
+              activeLoanTotal: activeLoanBalance,
+              rows: memberBreakdown,
+              lang,
+            })
+          : await downloadPersonalStatementPdf({
+              member: profile,
+              org: orgSettings,
+              billingMonth: selectedMonth,
+              monthlyDeposits: monthlySum,
+              cumulativeDeposits: cumulativeSum,
+              loanBalance: activeLoanBalance,
+              deposits: monthDeposits.map((d) => ({
+                dateLabel: formatBillingMonth(monthKeyOf(d), 'en'),
+                amount: Number(d.amount || 0),
+                receiptNumber: d.receiptNumber,
+              })),
+              loans: loans.map((l) => ({
+                loanId: l.id || 'LOAN',
+                amount: Number(l.amount || 0),
+                remaining: Number(l.remainingBalance || 0),
+                status: l.status,
+              })),
+              lang,
+            });
 
-    downloadPersonalStatementPdf({
-      member: profile,
-      org: orgSettings,
-      billingMonth: selectedMonth,
-      monthlyDeposits: monthlySum,
-      cumulativeDeposits: cumulativeSum,
-      loanBalance: activeLoanBalance,
-      deposits: monthDeposits.map((d) => ({
-        dateLabel: formatBillingMonth(monthKeyOf(d), 'en'),
-        amount: Number(d.amount || 0),
-        receiptNumber: d.receiptNumber,
-      })),
-      loans: loans.map((l) => ({
-        loanId: l.id || 'LOAN',
-        amount: Number(l.amount || 0),
-        remaining: Number(l.remainingBalance || 0),
-        status: l.status,
-      })),
-    });
+      showToast(
+        lang === 'bn'
+          ? `PDF সংরক্ষিত হয়েছে: ${res.filename}`
+          : `PDF saved: ${res.filename}`,
+        'success'
+      );
+    } catch {
+      showToast(
+        lang === 'bn' ? 'PDF তৈরি করা যায়নি।' : 'Could not generate statement PDF.',
+        'error'
+      );
+    } finally {
+      setGeneratingPdf(false);
+    }
   };
 
   return (
@@ -315,11 +337,21 @@ export function MonthlyStatementCard() {
           </span>
           <button
             type="button"
-            onClick={handleDownloadPdf}
-            className="min-h-[38px] px-3.5 rounded-xl bg-emerald-800 hover:bg-emerald-900 text-white text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 press-spring"
+            onClick={() => void handleDownloadPdf()}
+            disabled={generatingPdf}
+            className="min-h-[38px] px-3.5 rounded-xl bg-emerald-800 hover:bg-emerald-900 disabled:opacity-65 text-white text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 press-spring"
           >
-            <Download className="w-3.5 h-3.5" />
-            {lang === 'bn' ? 'PDF ডাউনলোড' : 'Download PDF'}
+            {generatingPdf ? (
+              <>
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                {lang === 'bn' ? 'PDF তৈরি হচ্ছে...' : 'Generating PDF...'}
+              </>
+            ) : (
+              <>
+                <Download className="w-3.5 h-3.5" />
+                {lang === 'bn' ? 'PDF ডাউনলোড' : 'Download PDF'}
+              </>
+            )}
           </button>
         </div>
       </div>

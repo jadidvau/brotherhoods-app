@@ -285,6 +285,53 @@ jobs:
           python3 -m pip install --quiet Pillow
           python3 scripts/generate-android-icons.py
 
+      - name: Generate native crystal_chime.wav notification sound
+        run: |
+          python3 - <<'PYEOF'
+          import math
+          import struct
+          import wave
+          from pathlib import Path
+
+          out_path = Path("android/app/src/main/res/raw/crystal_chime.wav")
+          out_path.parent.mkdir(parents=True, exist_ok=True)
+
+          sample_rate = 44100
+          duration = 0.95
+          total_samples = int(sample_rate * duration)
+
+          def note_sample(t, start, freq, dur, amp, overtone_ratio=2.0, overtone_gain=0.2):
+              dt = t - start
+              if dt < 0.0 or dt > dur:
+                  return 0.0
+              attack = min(1.0, dt / 0.008)
+              decay = math.exp(-dt * (5.2 / dur))
+              env = attack * decay
+              fundamental = math.sin(2.0 * math.pi * freq * dt)
+              harm_env = math.exp(-dt * (9.5 / dur))
+              harmonic = math.sin(2.0 * math.pi * freq * overtone_ratio * dt) * overtone_gain * harm_env
+              return amp * (fundamental * env + harmonic)
+
+          frames = bytearray()
+          for i in range(total_samples):
+              t = i / sample_rate
+              s = (
+                  note_sample(t, 0.00, 1318.51, 0.42, 0.58, 2.0, 0.22)
+                  + note_sample(t, 0.085, 1975.53, 0.72, 0.48, 2.0, 0.16)
+                  + note_sample(t, 0.11, 2637.02, 0.50, 0.14, 1.5, 0.08)
+              )
+              s = max(-0.98, min(0.98, s))
+              frames.extend(struct.pack("<h", int(s * 32767)))
+
+          with wave.open(str(out_path), "wb") as wf:
+              wf.setnchannels(1)
+              wf.setsampwidth(2)
+              wf.setframerate(sample_rate)
+              wf.writeframes(frames)
+
+          print(f"Generated {out_path} ({out_path.stat().st_size} bytes)")
+          PYEOF
+
       - name: Patch Android versionName & versionCode
         run: |
           sed -i "s/^\(\s*versionCode\s\+\)[0-9]\+/\1${{ steps.app_ver.outputs.version_code }}/g" android/app/build.gradle

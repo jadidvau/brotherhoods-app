@@ -45,7 +45,9 @@ import {
   getChatBubbleEnabled,
   setChatBubbleAlertsEnabled,
   setChatBubbleEnabled,
+  triggerSubtleVibrate,
 } from '../utils/chatPreferences';
+import { playCrystalChime } from '../utils/notificationSound';
 import { BLOOD_GROUPS, normalizeMobile } from '../utils/format';
 import {
   getWebNotificationPermission,
@@ -399,18 +401,41 @@ export function ProfilePage({
             </span>
           </span>
         </button>
-        <button onClick={handleToggleAlerts} role="switch" aria-checked={bubbleAlerts} className="w-full min-h-[56px] px-4 flex items-center justify-between gap-3 text-left text-sm text-slate-800 dark:text-slate-200">
-          <span className="flex items-center gap-3 min-w-0">
+        <div className="w-full min-h-[58px] px-4 py-2 flex items-center justify-between gap-2 text-left text-sm text-slate-800 dark:text-slate-200">
+          <button
+            type="button"
+            onClick={handleToggleAlerts}
+            role="switch"
+            aria-checked={bubbleAlerts}
+            className="flex-1 min-w-0 flex items-center gap-3 text-left"
+          >
             <Volume2 className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
             <span className="min-w-0">
               <span className="block">{t('floatingChatAlerts')}</span>
               <span className="block text-[11px] text-slate-500 dark:text-slate-400 truncate">{t('floatingChatAlertsDesc')}</span>
             </span>
-          </span>
-          <span className={`w-10 h-6 rounded-full p-0.5 transition-colors shrink-0 ${bubbleAlerts ? 'bg-emerald-700' : 'bg-slate-300 dark:bg-slate-700'}`}>
-            <span className={`block w-5 h-5 rounded-full bg-white shadow transition-transform ${bubbleAlerts ? 'translate-x-4' : 'translate-x-0'}`} />
-          </span>
-        </button>
+          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                playCrystalChime(true);
+                triggerSubtleVibrate();
+              }}
+              className="min-h-[30px] px-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/50 border border-amber-300/70 dark:border-amber-700/60 text-[10px] font-bold text-amber-800 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-900/50 transition-colors press-spring whitespace-nowrap"
+            >
+              {lang === 'bn' ? 'সাউন্ড টেস্ট' : 'Test Sound'}
+            </button>
+            <button
+              type="button"
+              onClick={handleToggleAlerts}
+              aria-label={t('floatingChatAlerts')}
+              className={`w-10 h-6 rounded-full p-0.5 transition-colors shrink-0 ${bubbleAlerts ? 'bg-emerald-700' : 'bg-slate-300 dark:bg-slate-700'}`}
+            >
+              <span className={`block w-5 h-5 rounded-full bg-white shadow transition-transform ${bubbleAlerts ? 'translate-x-4' : 'translate-x-0'}`} />
+            </button>
+          </div>
+        </div>
         <button onClick={() => void handleCheckUpdate()} className="w-full min-h-[56px] px-4 py-2 flex items-center justify-between gap-3 text-left text-sm text-slate-800 dark:text-slate-200">
           <span className="flex items-center gap-3 min-w-0">
             <DownloadCloud className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
