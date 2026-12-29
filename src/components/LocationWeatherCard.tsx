@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import {
+  Calendar,
   Cloud,
   CloudRain,
   Droplets,
@@ -39,6 +40,33 @@ export function LocationWeatherCard() {
   const [loading, setLoading] = useState(false);
   const [showRationale, setShowRationale] = useState(false);
   const [manualArea, setManualArea] = useState('');
+  const [now, setNow] = useState<Date>(() => new Date());
+
+  useEffect(() => {
+    const tick = () => setNow(new Date());
+    const id = window.setInterval(tick, 60_000);
+    const onVisible = () => {
+      if (!document.hidden) tick();
+    };
+    window.addEventListener('focus', tick);
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      window.clearInterval(id);
+      window.removeEventListener('focus', tick);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, []);
+
+  const liveDateLabel = now.toLocaleDateString(lang === 'bn' ? 'bn-BD' : 'en-GB', {
+    weekday: 'short',
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  });
+  const liveTimeLabel = now.toLocaleTimeString(lang === 'bn' ? 'bn-BD' : 'en-US', {
+    hour: 'numeric',
+    minute: '2-digit',
+  });
 
   const loadForCoords = async (lat: number, lng: number, areaName?: string, persistToProfile = false) => {
     setLoading(true);
@@ -136,14 +164,24 @@ export function LocationWeatherCard() {
   return (
     <>
       <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-4 shadow-sm">
-        <div className="flex items-center justify-between gap-2 mb-3">
-          <div className="flex items-center gap-2 min-w-0">
-            <MapPin className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
-            <span className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
-              {weather?.areaName || t('weatherTitle')}
-            </span>
+        <div className="flex items-start justify-between gap-2 mb-3">
+          <div className="min-w-0 space-y-0.5">
+            <div className="flex items-center gap-2 min-w-0">
+              <MapPin className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
+              <span className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
+                {weather?.areaName || t('weatherTitle')}
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400 pl-6">
+              <Calendar className="w-3 h-3 text-amber-600 dark:text-amber-400 shrink-0" />
+              <span className="truncate font-medium">{liveDateLabel}</span>
+              <span className="inline-flex items-center gap-1 text-[10px] text-emerald-700 dark:text-emerald-400 shrink-0">
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                {liveTimeLabel}
+              </span>
+            </div>
           </div>
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1.5 shrink-0">
             {weather && (
               <button
                 onClick={() => setShowRationale(true)}

@@ -209,3 +209,241 @@ export function downloadReceiptPdf(
 
   savePdfFile(doc, `${receipt.receiptNumber}.pdf`);
 }
+
+export function downloadPersonalStatementPdf(params: {
+  member: UserProfile;
+  org: OrganizationSettings | null;
+  billingMonth: string; // YYYY-MM
+  monthlyDeposits: number;
+  cumulativeDeposits: number;
+  loanBalance: number;
+  deposits: { dateLabel: string; amount: number; receiptNumber?: string; method?: string }[];
+  loans: { loanId: string; amount: number; remaining: number; status: string }[];
+}): void {
+  const doc = new jsPDF({
+    orientation: 'portrait',
+    unit: 'mm',
+    format: 'a4',
+  });
+  const currencyLabel = params.org?.currency && params.org.currency !== '৳' ? params.org.currency : 'BDT ';
+
+  // Header
+  doc.setFillColor(6, 78, 59);
+  doc.rect(0, 0, 210, 36, 'F');
+  doc.setDrawColor(212, 175, 55);
+  doc.setLineWidth(1);
+  doc.line(0, 36, 210, 36);
+
+  doc.setTextColor(212, 175, 55);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(18);
+  doc.text(params.org?.name || "Brotherhood'S", 16, 16);
+
+  doc.setTextColor(236, 253, 245);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(9.5);
+  doc.text(`PERSONAL MONTHLY STATEMENT  ·  ${params.billingMonth}`, 16, 24);
+  doc.setFontSize(8);
+  doc.text(`Generated: ${new Date().toLocaleDateString('en-GB')}`, 16, 30);
+
+  // Member Box
+  doc.setFillColor(248, 250, 252);
+  doc.setDrawColor(203, 213, 225);
+  doc.roundedRect(16, 44, 178, 26, 3, 3, 'FD');
+
+  doc.setTextColor(15, 23, 42);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(11);
+  doc.text(params.member.fullName || 'Member', 22, 54);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(9);
+  doc.text(`Member ID: ${params.member.memberId || 'PENDING'}`, 22, 61);
+  doc.text(`Mobile: ${params.member.mobile || '—'}`, 105, 61);
+  doc.text(`Blood Group: ${params.member.bloodGroup || '—'}`, 22, 66.5);
+  doc.text(`Status: ${(params.member.status || 'active').toUpperCase()}`, 105, 66.5);
+
+  // KPI Summary Boxes
+  const kpis = [
+    { label: `PAID IN ${params.billingMonth}`, value: `${currencyLabel}${params.monthlyDeposits.toFixed(2)}`, color: [6, 78, 59] as [number, number, number] },
+    { label: 'CUMULATIVE DEPOSITS', value: `${currencyLabel}${params.cumulativeDeposits.toFixed(2)}`, color: [15, 23, 42] as [number, number, number] },
+    { label: 'ACTIVE LOAN BALANCE', value: `${currencyLabel}${params.loanBalance.toFixed(2)}`, color: params.loanBalance > 0 ? ([190, 18, 60] as [number, number, number]) : ([4, 120, 87] as [number, number, number]) },
+  ];
+  kpis.forEach((k, idx) => {
+    const x = 16 + idx * 61;
+    doc.setFillColor(255, 255, 255);
+    doc.setDrawColor(226, 232, 240);
+    doc.roundedRect(x, 78, 56, 22, 2.5, 2.5, 'FD');
+    doc.setTextColor(100, 116, 139);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(6.5);
+    doc.text(k.label, x + 4, 85);
+    doc.setTextColor(k.color[0], k.color[1], k.color[2]);
+    doc.setFontSize(11);
+    doc.text(k.value, x + 4, 94);
+  });
+
+  // Deposits Table
+  let y = 114;
+  doc.setTextColor(15, 23, 42);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(10.5);
+  doc.text(`Deposit Records (${params.billingMonth})`, 16, y);
+  y += 5;
+  doc.setDrawColor(6, 78, 59);
+  doc.setLineWidth(0.5);
+  doc.line(16, y, 194, y);
+  y += 6;
+
+  doc.setFontSize(8.5);
+  doc.setFont('helvetica', 'bold');
+  doc.text('Billing Month / Date', 18, y);
+  doc.text('Receipt', 85, y);
+  doc.text('Amount', 192, y, { align: 'right' });
+  y += 3;
+  doc.setDrawColor(226, 232, 240);
+  doc.line(16, y, 194, y);
+  y += 6;
+
+  doc.setFont('helvetica', 'normal');
+  if (params.deposits.length === 0) {
+    doc.setTextColor(100, 116, 139);
+    doc.text('No approved deposits recorded for this month.', 18, y);
+    y += 10;
+  } else {
+    for (const d of params.deposits.slice(0, 28)) {
+      if (y > 265) {
+        doc.addPage();
+        y = 20;
+      }
+      doc.setTextColor(30, 41, 59);
+      doc.text(d.dateLabel, 18, y);
+      doc.text(d.receiptNumber || '—', 85, y);
+      doc.text(`${currencyLabel}${d.amount.toFixed(2)}`, 192, y, { align: 'right' });
+      y += 7;
+    }
+  }
+
+  // Loan summary if present
+  if (params.loans.length > 0) {
+    y += 6;
+    if (y > 250) {
+      doc.addPage();
+      y = 20;
+    }
+    doc.setTextColor(15, 23, 42);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(10.5);
+    doc.text('Member Loan Summary', 16, y);
+    y += 5;
+    doc.setDrawColor(212, 175, 55);
+    doc.line(16, y, 194, y);
+    y += 6;
+
+    doc.setFontSize(8.5);
+    doc.setFont('helvetica', 'normal');
+    for (const ln of params.loans.slice(0, 15)) {
+      doc.setTextColor(30, 41, 59);
+      doc.text(`Loan #${ln.loanId.slice(0, 6).toUpperCase()} (${ln.status})`, 18, y);
+      doc.text(`Total: ${currencyLabel}${ln.amount.toFixed(2)}  |  Balance: ${currencyLabel}${ln.remaining.toFixed(2)}`, 192, y, { align: 'right' });
+      y += 7;
+    }
+  }
+
+  // Footer
+  doc.setTextColor(100, 116, 139);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7.5);
+  doc.text("Private Digital Statement generated by Brotherhood'S.", 105, 286, { align: 'center' });
+
+  savePdfFile(doc, `${params.member.memberId || 'member'}-statement-${params.billingMonth}.pdf`);
+}
+
+export function downloadAdminMonthlyReportPdf(params: {
+  org: OrganizationSettings | null;
+  billingMonth: string; // YYYY-MM
+  grandMonthlyTotal: number;
+  grandCumulativeTotal: number;
+  activeLoanTotal: number;
+  rows: { memberName: string; memberId: string; monthPaid: number; cumulativePaid: number; loanBalance: number }[];
+}): void {
+  const doc = new jsPDF({
+    orientation: 'portrait',
+    unit: 'mm',
+    format: 'a4',
+  });
+  const currencyLabel = params.org?.currency && params.org.currency !== '৳' ? params.org.currency : 'BDT ';
+
+  doc.setFillColor(6, 78, 59);
+  doc.rect(0, 0, 210, 34, 'F');
+  doc.setDrawColor(212, 175, 55);
+  doc.setLineWidth(1);
+  doc.line(0, 34, 210, 34);
+
+  doc.setTextColor(212, 175, 55);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(17);
+  doc.text(params.org?.name || "Brotherhood'S", 16, 15);
+  doc.setTextColor(236, 253, 245);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(9.5);
+  doc.text(`ALL-MEMBERS MONTHLY SUMMARY REPORT  ·  ${params.billingMonth}`, 16, 23);
+  doc.setFontSize(8);
+  doc.text(`Confidential Admin Report · Generated: ${new Date().toLocaleDateString('en-GB')}`, 16, 29);
+
+  // Grand KPI row
+  const kpis = [
+    { label: `ORG TOTAL (${params.billingMonth})`, value: `${currencyLabel}${params.grandMonthlyTotal.toFixed(2)}` },
+    { label: 'ALL-TIME DEPOSITS', value: `${currencyLabel}${params.grandCumulativeTotal.toFixed(2)}` },
+    { label: 'ACTIVE LOANS OUT', value: `${currencyLabel}${params.activeLoanTotal.toFixed(2)}` },
+  ];
+  kpis.forEach((k, idx) => {
+    const x = 16 + idx * 61;
+    doc.setFillColor(248, 250, 252);
+    doc.setDrawColor(203, 213, 225);
+    doc.roundedRect(x, 42, 56, 20, 2.5, 2.5, 'FD');
+    doc.setTextColor(100, 116, 139);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(6.5);
+    doc.text(k.label, x + 4, 49);
+    doc.setTextColor(6, 78, 59);
+    doc.setFontSize(10.5);
+    doc.text(k.value, x + 4, 57);
+  });
+
+  let y = 74;
+  doc.setTextColor(15, 23, 42);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8.5);
+  doc.text('Member Name', 18, y);
+  doc.text('ID', 82, y);
+  doc.text('Month Paid', 128, y, { align: 'right' });
+  doc.text('Cumulative', 162, y, { align: 'right' });
+  doc.text('Loan Bal.', 194, y, { align: 'right' });
+  y += 3;
+  doc.setDrawColor(6, 78, 59);
+  doc.line(16, y, 194, y);
+  y += 6;
+
+  doc.setFont('helvetica', 'normal');
+  for (const r of params.rows) {
+    if (y > 272) {
+      doc.addPage();
+      y = 20;
+    }
+    doc.setTextColor(15, 23, 42);
+    doc.text(r.memberName.slice(0, 28), 18, y);
+    doc.setTextColor(71, 85, 105);
+    doc.text(r.memberId || '—', 82, y);
+    doc.text(`${currencyLabel}${r.monthPaid.toFixed(0)}`, 128, y, { align: 'right' });
+    doc.text(`${currencyLabel}${r.cumulativePaid.toFixed(0)}`, 162, y, { align: 'right' });
+    doc.setTextColor(r.loanBalance > 0 ? 190 : 71, r.loanBalance > 0 ? 18 : 85, r.loanBalance > 0 ? 60 : 105);
+    doc.text(`${currencyLabel}${r.loanBalance.toFixed(0)}`, 194, y, { align: 'right' });
+    y += 7;
+  }
+
+  doc.setTextColor(100, 116, 139);
+  doc.setFontSize(7.5);
+  doc.text("Official Brotherhood'S Admin Monthly Statement — Confidential", 105, 286, { align: 'center' });
+
+  savePdfFile(doc, `brotherhoods-admin-summary-${params.billingMonth}.pdf`);
+}

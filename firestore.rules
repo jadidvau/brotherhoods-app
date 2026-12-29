@@ -189,7 +189,9 @@ service cloud.firestore {
         && isOptStr(data, 'rejectionReason', 500)
         && isOptStr(data, 'receiptNumber', 40)
         && isOptStr(data, 'memberName', 120)
-        && isOptStr(data, 'memberId', 40);
+        && isOptStr(data, 'memberId', 40)
+        && isOptStr(data, 'memberUid', 128)
+        && isOptStr(data, 'billingMonth', 16);
     }
 
     function isValidInstallmentSchedule(data) {
@@ -218,6 +220,8 @@ service cloud.firestore {
         && data.status in ['paid', 'pending']
         && isOptStr(data, 'memberName', 120)
         && isOptStr(data, 'memberId', 40)
+        && isOptStr(data, 'memberUid', 128)
+        && isOptStr(data, 'billingMonth', 16)
         && isOptStr(data, 'paymentId', 128)
         && isOptStr(data, 'receiptNumber', 40);
     }
@@ -334,6 +338,52 @@ service cloud.firestore {
         && isOptStr(data, 'bodyBn', 1500)
         && isOptStr(data, 'category', 60)
         && isOptStr(data, 'linkTab', 60);
+    }
+
+    function isValidLoanRequest(data) {
+      return data.keys().hasAll([
+          'memberUid', 'memberName', 'amount', 'reason',
+          'payoutMethod', 'accountNumber', 'durationMonths', 'status'
+        ])
+        && isStr(data.memberUid, 128)
+        && isStr(data.memberName, 120) && data.memberName.size() > 0
+        && data.amount is number && data.amount >= 100 && data.amount <= 500000
+        && isStr(data.reason, 800) && data.reason.size() > 0
+        && data.payoutMethod in ['bkash', 'nagad', 'rocket', 'cash']
+        && isStr(data.accountNumber, 80)
+        && data.durationMonths in [1, 3, 6]
+        && data.status in ['pending', 'approved_awaiting_disbursement', 'disbursed', 'completed', 'rejected']
+        && isOptStr(data, 'memberId', 40)
+        && isOptStr(data, 'assignedManagerUid', 128)
+        && isOptStr(data, 'assignedManagerName', 120)
+        && isOptStr(data, 'disbursementTrxId', 120)
+        && isOptStr(data, 'disbursementNote', 500)
+        && isOptStr(data, 'rejectionReason', 500)
+        && (!('paidAmount' in data) || (data.paidAmount is number && data.paidAmount >= 0))
+        && (!('remainingBalance' in data) || (data.remainingBalance is number && data.remainingBalance >= 0))
+        && (!('totalInstallments' in data) || (data.totalInstallments is number && data.totalInstallments >= 1 && data.totalInstallments <= 6))
+        && (!('paidInstallments' in data) || (data.paidInstallments is number && data.paidInstallments >= 0 && data.paidInstallments <= 6));
+    }
+
+    function isValidLoanInstallment(data) {
+      return data.keys().hasAll([
+          'loanId', 'memberUid', 'memberName', 'installmentNumber',
+          'totalInstallments', 'dueMonth', 'amount', 'status'
+        ])
+        && isStr(data.loanId, 128)
+        && isStr(data.memberUid, 128)
+        && isStr(data.memberName, 120)
+        && data.installmentNumber is number && data.installmentNumber >= 1 && data.installmentNumber <= 6
+        && data.totalInstallments is number && data.totalInstallments >= 1 && data.totalInstallments <= 6
+        && isStr(data.dueMonth, 16)
+        && data.amount is number && data.amount >= 0
+        && data.status in ['unpaid', 'pending_verification', 'paid']
+        && isOptStr(data, 'memberId', 40)
+        && (!('repaymentMethod' in data) || data.repaymentMethod == null || data.repaymentMethod in ['bkash', 'nagad', 'rocket', 'cash'])
+        && isOptStr(data, 'repaymentTrxId', 120)
+        && isOptStr(data, 'repaymentSenderNumber', 40)
+        && isOptStr(data, 'repaymentNote', 500)
+        && isOptStr(data, 'verifiedBy', 128);
     }
 
     // ------------------------------------------------------------------
@@ -705,6 +755,49 @@ service cloud.firestore {
       allow get: if isValidId(uid) && isOwner(uid);
       allow create, update: if isValidId(uid) && isOwner(uid);
       allow delete: if false;
+    }
+
+    // ------------------------------------------------------------------
+    // Member Loans & Auto-Installments (Strictly Private: Owner or Admin)
+    // ------------------------------------------------------------------
+    match /loan_requests/{loanId} {
+      allow get: if isValidId(loanId) && (isAdmin() || (isSignedIn() && resource.data.memberUid == request.auth.uid));
+      allow list: if isAdmin() || (isSignedIn() && resource.data.memberUid == request.auth.uid);
+      allow create: if isValidId(loanId) && isActiveMember() && isValidLoanRequest(incoming()) && (
+        isAdmin() ||
+        (
+          incoming().memberUid == request.auth.uid &&
+          incoming().status == 'pending' &&
+          (!('paidAmount' in incoming()) || incoming().paidAmount == 0) &&
+          (!('paidInstallments' in incoming()) || incoming().paidInstallments == 0)
+        )
+      );
+      allow update: if isValidId(loanId) && isAdmin() && isValidLoanRequest(incoming());
+      allow delete: if isValidId(loanId) && isAdmin();
+    }
+
+    match /loan_installments/{instId} {
+      allow get: if isValidId(instId) && (isAdmin() || (isSignedIn() && resource.data.memberUid == request.auth.uid));
+      allow list: if isAdmin() || (isSignedIn() && resource.data.memberUid == request.auth.uid);
+      allow create: if isValidId(instId) && isAdmin() && isValidLoanInstallment(incoming());
+      allow update: if isValidId(instId) && isValidLoanInstallment(incoming()) && (
+        isAdmin() ||
+        (
+          isActiveMember() &&
+          existing().memberUid == request.auth.uid &&
+          existing().status == 'unpaid' &&
+          incoming().status == 'pending_verification' &&
+          incoming().memberUid == existing().memberUid &&
+          incoming().loanId == existing().loanId &&
+          incoming().amount == existing().amount &&
+          incoming().dueMonth == existing().dueMonth &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'status', 'repaymentMethod', 'repaymentTrxId',
+            'repaymentSenderNumber', 'repaymentNote', 'repaymentSubmittedAt', 'updatedAt'
+          ])
+        )
+      );
+      allow delete: if isValidId(instId) && isAdmin();
     }
   }
 }

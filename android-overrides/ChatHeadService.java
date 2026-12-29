@@ -112,6 +112,19 @@ public class ChatHeadService extends Service {
     }
 
     @Override
+    public void onTaskRemoved(Intent rootIntent) {
+        // Keep the floating Chat Head bubble alive when the user swipes the app from recents.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && Settings.canDrawOverlays(this)) {
+            startForegroundCompat();
+            ensureBubbleView();
+            updateBadgeText();
+        } else {
+            stopSelf();
+        }
+        super.onTaskRemoved(rootIntent);
+    }
+
+    @Override
     public void onDestroy() {
         running = false;
         cancelSnapAnimator();

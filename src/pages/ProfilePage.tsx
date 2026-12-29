@@ -9,6 +9,7 @@ import {
   Edit3,
   FileCheck2,
   Globe,
+  HandCoins,
   Lock,
   LogOut,
   MessageCircle,
@@ -32,6 +33,7 @@ import { Avatar } from '../components/Avatar';
 import { DigitalIdCard } from '../components/DigitalIdCard';
 import { EConsentProofModal } from '../components/EConsent';
 import { EmptyState } from '../components/EmptyState';
+import { MonthlyStatementCard } from '../components/MonthlyStatementCard';
 import { PWAInstallButton } from '../components/PWAInstallButton';
 import { WhatsAppHelpButton } from '../components/WhatsAppHelpButton';
 import { chatHead } from '../plugins/chatHead';
@@ -59,11 +61,13 @@ export function ProfilePage({
   onUpdateFound,
   initialUpdateCheck = null,
   onUpdateCheckResult,
+  pendingLoansCount = 0,
 }: {
   navigate: (r: AppRoute) => void;
   onUpdateFound: (release: RemoteRelease) => void;
   initialUpdateCheck?: UpdateCheckResult | null;
   onUpdateCheckResult?: (res: UpdateCheckResult) => void;
+  pendingLoansCount?: number;
 }) {
   const { firebaseUser, profile, isAdmin, orgSettings, refreshProfile, savePreferences, logout } = useAuth();
   const { lang, toggleLang, t } = useLanguage();
@@ -116,6 +120,9 @@ export function ProfilePage({
     }
     setBubbleEnabled(next);
     setChatBubbleEnabled(next);
+    if (!next) {
+      void chatHead.hideChatHead();
+    }
   };
 
   const handleToggleAlerts = () => {
@@ -312,6 +319,8 @@ export function ProfilePage({
         </button>
       </div>
 
+      <MonthlyStatementCard />
+
       <PWAInstallButton />
 
       {/* Menu */}
@@ -319,11 +328,22 @@ export function ProfilePage({
         {isAdmin && (
           <button onClick={() => navigate('admin')} className="w-full min-h-[52px] px-4 flex items-center justify-between text-sm font-semibold text-amber-700 dark:text-amber-300">
             <span className="flex items-center gap-3"><Shield className="w-4 h-4" />{t('adminPanel')}</span>
-            <ChevronRight className="w-4 h-4" />
+            <span className="flex items-center gap-2">
+              {pendingLoansCount > 0 && (
+                <span className="min-w-[20px] h-5 px-1.5 rounded-full bg-rose-600 text-white text-[10px] font-bold flex items-center justify-center">
+                  {pendingLoansCount}
+                </span>
+              )}
+              <ChevronRight className="w-4 h-4" />
+            </span>
           </button>
         )}
         <button onClick={() => navigate('installments')} className="w-full min-h-[52px] px-4 flex items-center justify-between text-sm text-slate-800 dark:text-slate-200">
           <span className="flex items-center gap-3"><Wallet className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />{t('installmentTracker')}</span>
+          <ChevronRight className="w-4 h-4 text-slate-400" />
+        </button>
+        <button onClick={() => navigate('loans')} className="w-full min-h-[52px] px-4 flex items-center justify-between text-sm text-slate-800 dark:text-slate-200">
+          <span className="flex items-center gap-3"><HandCoins className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />{lang === 'bn' ? 'টাকা ধার / ঋণ' : 'Loans & Installments'}</span>
           <ChevronRight className="w-4 h-4 text-slate-400" />
         </button>
         <button onClick={() => navigate('receipts')} className="w-full min-h-[52px] px-4 flex items-center justify-between text-sm text-slate-800 dark:text-slate-200">

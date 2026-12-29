@@ -10,9 +10,17 @@ import {
 } from 'firebase/firestore';
 import { db } from '../config/firebase';
 import { OFFICIAL_GROUP_ID } from '../config/appVersion';
-import type { PaymentMethodId, PaymentSubmission, UserProfile, UserRole } from '../types';
+import type {
+  LoanInstallment,
+  LoanRequest,
+  PaymentMethodId,
+  PaymentSubmission,
+  UserProfile,
+  UserRole,
+} from '../types';
 import { formatMemberId, formatReceiptNumber } from '../utils/format';
 import { handleFirestoreError, OperationType } from '../utils/firestoreErrors';
+import { buildLoanInstallmentSchedule } from '../utils/loanUtils';
 
 export async function bootstrapSuperAdmin(params: {
   uid: string;
@@ -299,8 +307,13 @@ export async function approvePaymentWithReceipt(params: {
       const nextSeq = currentReceiptSeq + 1;
       receiptNumber = formatReceiptNumber(nextSeq, params.payment.year);
 
+      const primaryMonth = params.payment.months[0] ?? 1;
+      const primaryBillingMonth = `${params.payment.year}-${String(primaryMonth).padStart(2, '0')}`;
+
       tx.set(countersRef, { receiptSeq: nextSeq, updatedAt: serverTimestamp() }, { merge: true });
       tx.update(paymentRef, {
+        memberUid: params.payment.uid,
+        billingMonth: params.payment.billingMonth || primaryBillingMonth,
         status: 'approved',
         receiptNumber,
         reviewedBy: params.adminUid,
@@ -311,6 +324,7 @@ export async function approvePaymentWithReceipt(params: {
       const fallbackRate = params.payment.ratePerMonth ?? (params.payment.subtotal / Math.max(1, params.payment.months.length));
       for (const month of params.payment.months) {
         const key = `${params.payment.uid}_${params.payment.year}_${month}`;
+        const billingMonth = `${params.payment.year}-${String(month).padStart(2, '0')}`;
         const customMonthAmt = params.payment.monthAmounts?.[String(month)];
         const amount = typeof customMonthAmt === 'number' && Number.isFinite(customMonthAmt) && customMonthAmt >= 0
           ? customMonthAmt
@@ -318,10 +332,12 @@ export async function approvePaymentWithReceipt(params: {
         tx.set(doc(firestore, 'installments', key), {
           id: key,
           uid: params.payment.uid,
+          memberUid: params.payment.uid,
           memberId: params.payment.memberId ?? null,
           memberName: params.payment.memberName ?? '',
           year: params.payment.year,
           month,
+          billingMonth,
           amount,
           status: 'paid',
           paymentId,
@@ -336,10 +352,12 @@ export async function approvePaymentWithReceipt(params: {
         receiptNumber,
         paymentId,
         uid: params.payment.uid,
+        memberUid: params.payment.uid,
         memberId: params.payment.memberId ?? null,
         memberName: params.payment.memberName ?? '',
         year: params.payment.year,
         months: params.payment.months,
+        billingMonth: params.payment.billingMonth || primaryBillingMonth,
         amount: params.payment.subtotal,
         charge: params.payment.charge,
         totalPaid: params.payment.totalPayable,
@@ -405,13 +423,16 @@ export async function recordCashInstallment(params: {
   }
   const paymentRef = doc(collection(firestore, 'payments'));
 
+  const primaryMonth = params.months[0] ?? 1;
   const payload: PaymentSubmission = {
     id: paymentRef.id,
     uid: params.member.uid,
+    memberUid: params.member.uid,
     memberId: params.member.memberId ?? null,
     memberName: params.member.fullName,
     year: params.year,
     months: params.months,
+    billingMonth: `${params.year}-${String(primaryMonth).padStart(2, '0')}`,
     monthAmounts: resolvedAmounts,
     ratePerMonth: params.ratePerMonth,
     subtotal,
@@ -430,4 +451,193 @@ export async function recordCashInstallment(params: {
   });
 
   return approvePaymentWithReceipt({ payment: payload, adminUid: params.adminUid });
+}
+
+/**
+ * Confirms loan disbursement atomically:
+ * - Updates loan status to 'disbursed'
+ * - Writes a Loan Disbursement (Expense/Out) entry to ledger_entries
+ * - Generates 1, 3, or 6 monthly loan_installments documents tied to the member
+ * - Sends notification to the member
+ */
+export async function disburseLoanWithSchedule(params: {
+  loan: LoanRequest;
+  adminUid: string;
+  trxId: string;
+  note?: string;
+}): Promise<void> {
+  if (!db || !params.loan.id) throw new Error('Invalid loan record');
+  const firestore = db;
+  const loanId = params.loan.id;
+  const schedule = buildLoanInstallmentSchedule(params.loan.amount, params.loan.durationMonths);
+  if (schedule.length === 0) throw new Error('Invalid loan amount');
+
+  try {
+    const batch = writeBatch(firestore);
+    const loanRef = doc(firestore, 'loan_requests', loanId);
+
+    batch.update(loanRef, {
+      status: 'disbursed',
+      disbursementTrxId: params.trxId.trim() || 'DISBURSED',
+      disbursementNote: params.note?.trim() || null,
+      disbursedAt: serverTimestamp(),
+      paidAmount: 0,
+      remainingBalance: params.loan.amount,
+      totalInstallments: schedule.length,
+      paidInstallments: 0,
+      updatedAt: serverTimestamp(),
+    });
+
+    const ledgerRef = doc(collection(firestore, 'ledger_entries'));
+    batch.set(ledgerRef, {
+      id: ledgerRef.id,
+      type: 'expense',
+      title: `Loan Disbursement: ${params.loan.memberName} (${schedule.length}m)`,
+      titleBn: `ঋণ বিতরণ: ${params.loan.memberName} (${schedule.length} মাস)`,
+      category: 'Loan Disbursement',
+      amount: params.loan.amount,
+      date: new Date().toISOString().split('T')[0],
+      responsiblePerson: params.loan.assignedManagerName || params.loan.memberName,
+      notes: `${params.loan.payoutMethod.toUpperCase()} (${params.loan.accountNumber}) TrxID: ${params.trxId.trim() || 'Cash'}${params.note ? ` · ${params.note.trim()}` : ''}`,
+      linkedReceiptNumber: `LN-${loanId.slice(0, 6).toUpperCase()}`,
+      createdBy: params.adminUid,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    for (const item of schedule) {
+      const instRef = doc(firestore, 'loan_installments', `${loanId}_${item.installmentNumber}`);
+      batch.set(instRef, {
+        id: instRef.id,
+        loanId,
+        memberUid: params.loan.memberUid,
+        memberId: params.loan.memberId ?? null,
+        memberName: params.loan.memberName,
+        installmentNumber: item.installmentNumber,
+        totalInstallments: schedule.length,
+        dueMonth: item.dueMonth,
+        amount: item.amount,
+        status: 'unpaid',
+        repaymentMethod: null,
+        repaymentTrxId: null,
+        repaymentSenderNumber: null,
+        repaymentNote: null,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    await batch.commit();
+
+    await addDoc(collection(firestore, 'notifications'), {
+      targetUid: params.loan.memberUid,
+      titleEn: `Loan Disbursed (${params.loan.amount})`,
+      titleBn: `আপনার ঋণ বিতরণ হয়েছে (${params.loan.amount})`,
+      bodyEn: `Your loan of ${params.loan.amount} has been sent via ${params.loan.payoutMethod.toUpperCase()} (TrxID: ${params.trxId.trim() || 'Cash'}). ${schedule.length} monthly installment(s) scheduled.`,
+      bodyBn: `আপনার ${params.loan.amount} টাকার ঋণ ${params.loan.payoutMethod.toUpperCase()} মাধ্যমে পাঠানো হয়েছে (TrxID: ${params.trxId.trim() || 'Cash'})। ${schedule.length}টি মাসিক কিস্তি তৈরি হয়েছে।`,
+      category: 'loan',
+      linkTab: 'loans',
+      read: false,
+      createdAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `loan_requests/${loanId}`);
+  }
+}
+
+/**
+ * Approves a loan installment repayment atomically:
+ * - Marks installment as 'paid'
+ * - Recalculates loan paidAmount, remainingBalance, paidInstallments
+ * - Marks loan 'completed' once all installments are paid
+ * - Adds a Loan Repayment (Income/In) entry to ledger_entries
+ */
+export async function approveLoanRepayment(params: {
+  installment: LoanInstallment;
+  adminUid: string;
+}): Promise<{ loanCompleted: boolean; remainingBalance: number }> {
+  if (!db || !params.installment.id) throw new Error('Invalid loan installment');
+  const firestore = db;
+  const instId = params.installment.id;
+  const loanId = params.installment.loanId;
+
+  let loanCompleted = false;
+  let nextRemaining = 0;
+
+  try {
+    await runTransaction(firestore, async (tx) => {
+      const instRef = doc(firestore, 'loan_installments', instId);
+      const loanRef = doc(firestore, 'loan_requests', loanId);
+      const instSnap = await tx.get(instRef);
+      const loanSnap = await tx.get(loanRef);
+
+      if (!instSnap.exists() || !loanSnap.exists()) {
+        throw new Error('Loan or installment document not found');
+      }
+      if (instSnap.data().status === 'paid') {
+        throw new Error('Installment is already marked paid');
+      }
+
+      const loanData = loanSnap.data() as LoanRequest;
+      const instAmount = Number(params.installment.amount || 0);
+      const nextPaidAmount = Math.round((Number(loanData.paidAmount || 0) + instAmount) * 100) / 100;
+      const nextPaidCount = Number(loanData.paidInstallments || 0) + 1;
+      const totalCount = Number(loanData.totalInstallments || params.installment.totalInstallments || 1);
+      nextRemaining = Math.max(0, Math.round((Number(loanData.amount || 0) - nextPaidAmount) * 100) / 100);
+      loanCompleted = nextPaidCount >= totalCount || nextRemaining <= 0.01;
+      if (loanCompleted) nextRemaining = 0;
+
+      tx.update(instRef, {
+        status: 'paid',
+        paidAt: serverTimestamp(),
+        verifiedBy: params.adminUid,
+        updatedAt: serverTimestamp(),
+      });
+
+      tx.update(loanRef, {
+        paidAmount: nextPaidAmount,
+        remainingBalance: nextRemaining,
+        paidInstallments: nextPaidCount,
+        status: loanCompleted ? 'completed' : 'disbursed',
+        updatedAt: serverTimestamp(),
+      });
+
+      const ledgerRef = doc(collection(firestore, 'ledger_entries'));
+      tx.set(ledgerRef, {
+        id: ledgerRef.id,
+        type: 'income',
+        title: `Loan Repayment: ${params.installment.memberName} (#${params.installment.installmentNumber}/${totalCount})`,
+        titleBn: `ঋণ পরিশোধ: ${params.installment.memberName} (কিস্তি #${params.installment.installmentNumber}/${totalCount})`,
+        category: 'Loan Repayment',
+        amount: instAmount,
+        date: new Date().toISOString().split('T')[0],
+        responsiblePerson: params.installment.memberName,
+        notes: `Due ${params.installment.dueMonth} · ${(params.installment.repaymentMethod || 'cash').toUpperCase()} TrxID: ${params.installment.repaymentTrxId || 'Cash'}`,
+        linkedReceiptNumber: `LR-${loanId.slice(0, 6).toUpperCase()}-${params.installment.installmentNumber}`,
+        createdBy: params.adminUid,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    });
+
+    await addDoc(collection(firestore, 'notifications'), {
+      targetUid: params.installment.memberUid,
+      titleEn: loanCompleted ? 'Loan Fully Repaid!' : `Loan Installment #${params.installment.installmentNumber} Verified`,
+      titleBn: loanCompleted ? 'ঋণ সম্পূর্ণ পরিশোধ হয়েছে!' : `ঋণের কিস্তি #${params.installment.installmentNumber} অনুমোদিত হয়েছে`,
+      bodyEn: loanCompleted
+        ? `Congratulations! Your loan is fully repaid and marked completed.`
+        : `Installment #${params.installment.installmentNumber} (${params.installment.dueMonth}) is verified paid. Remaining balance: ${nextRemaining}.`,
+      bodyBn: loanCompleted
+        ? `অভিনন্দন! আপনার ঋণ সম্পূর্ণ পরিশোধ হয়েছে।`
+        : `কিস্তি #${params.installment.installmentNumber} (${params.installment.dueMonth}) অনুমোদিত হয়েছে। অবশিষ্ট বাকি: ${nextRemaining}।`,
+      category: 'loan',
+      linkTab: 'loans',
+      read: false,
+      createdAt: serverTimestamp(),
+    });
+
+    return { loanCompleted, remainingBalance: nextRemaining };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `loan_installments/${instId}`);
+  }
 }

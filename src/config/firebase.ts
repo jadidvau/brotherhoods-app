@@ -71,7 +71,8 @@ if (firebaseConfig) {
         localCache: persistentLocalCache({
           tabManager: persistentMultipleTabManager(),
         }),
-        experimentalAutoDetectLongPolling: true,
+        experimentalForceLongPolling: true,
+        experimentalLongPollingOptions: { timeoutSeconds: 20 },
         ignoreUndefinedProperties: true,
       },
       firebaseConfig.firestoreDatabaseId
@@ -82,7 +83,8 @@ if (firebaseConfig) {
         appInstance,
         {
           localCache: memoryLocalCache(),
-          experimentalAutoDetectLongPolling: true,
+          experimentalForceLongPolling: true,
+          experimentalLongPollingOptions: { timeoutSeconds: 20 },
           ignoreUndefinedProperties: true,
         },
         firebaseConfig.firestoreDatabaseId
@@ -104,33 +106,30 @@ export const storage = storageInstance;
 
 export async function testConnection(): Promise<boolean> {
   if (!dbInstance) return false;
-  for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      await getDocFromServer(doc(dbInstance, 'test', 'connection'));
-      return true;
-    } catch (error) {
-      const msg = error instanceof Error ? error.message.toLowerCase() : '';
-      const code = (error as { code?: string })?.code ?? '';
-      // permission-denied on the probe doc confirms live server reachability
-      if (code === 'permission-denied' || msg.includes('permission')) {
-        return true;
-      }
-      const isTransient =
-        code === 'unavailable' ||
-        msg.includes('the client is offline') ||
-        msg.includes('unavailable');
-      if (isTransient && attempt === 0) {
-        await new Promise((r) => setTimeout(r, 1500));
-        continue;
-      }
-      if (isTransient) {
-        console.warn('Firestore is temporarily unavailable; operating with cached data until reconnected.');
-        return false;
-      }
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return false;
+  }
+  try {
+    await getDocFromServer(doc(dbInstance, 'test', 'connection'));
+    return true;
+  } catch (error) {
+    const msg = error instanceof Error ? error.message.toLowerCase() : '';
+    const code = (error as { code?: string })?.code ?? '';
+    // permission-denied on the probe doc confirms live server reachability
+    if (code === 'permission-denied' || msg.includes('permission')) {
       return true;
     }
+    const isOffline =
+      code === 'unavailable' ||
+      msg.includes('the client is offline') ||
+      msg.includes('could not reach') ||
+      msg.includes('unavailable');
+    if (isOffline) {
+      console.warn('Firestore is temporarily unavailable; operating with cached data until reconnected.');
+      return false;
+    }
+    return true;
   }
-  return false;
 }
 
 void testConnection();

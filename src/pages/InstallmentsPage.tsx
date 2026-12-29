@@ -295,12 +295,15 @@ export function InstallmentsPage({ navigate }: { navigate: (r: AppRoute) => void
 
       const firestore = db;
       const avgRate = Math.round((subtotal / selectedMonths.length) * 100) / 100;
+      const primaryMonth = selectedMonths[0] ?? 1;
       const paymentRef = await addDoc(collection(firestore, 'payments'), {
         uid: firebaseUser.uid,
+        memberUid: firebaseUser.uid,
         memberId: profile?.memberId ?? null,
         memberName: profile?.fullName ?? '',
         year,
         months: selectedMonths,
+        billingMonth: `${year}-${String(primaryMonth).padStart(2, '0')}`,
         monthAmounts: selectedMonthAmounts,
         ratePerMonth: avgRate,
         subtotal,
@@ -321,10 +324,12 @@ export function InstallmentsPage({ navigate }: { navigate: (r: AppRoute) => void
           setDoc(doc(firestore, 'installments', `${firebaseUser.uid}_${year}_${m}`), {
             id: `${firebaseUser.uid}_${year}_${m}`,
             uid: firebaseUser.uid,
+            memberUid: firebaseUser.uid,
             memberId: profile?.memberId ?? null,
             memberName: profile?.fullName ?? '',
             year,
             month: m,
+            billingMonth: `${year}-${String(m).padStart(2, '0')}`,
             amount: selectedMonthAmounts[String(m)] ?? avgRate,
             status: 'pending',
             paymentId: paymentRef.id,

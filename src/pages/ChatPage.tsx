@@ -50,7 +50,7 @@ import { useLanguage } from '../context/LanguageContext';
 import { useToast } from '../context/ToastContext';
 import { Avatar } from '../components/Avatar';
 import { EmptyState } from '../components/EmptyState';
-import { safeFileName, uploadFileToStorage } from '../services/storageService';
+import { compressImageFile, safeFileName, uploadFileToStorage } from '../services/storageService';
 import type {
   AppRoute,
   ChatGroup,
@@ -127,6 +127,7 @@ export function ChatPage({
   const [showMicModal, setShowMicModal] = useState(false);
   const [sharingLocation, setSharingLocation] = useState(false);
   const [uploadingFile, setUploadingFile] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState<number>(0);
 
   // Poll / Event share or create modals
   const [showPollModal, setShowPollModal] = useState(false);
@@ -380,19 +381,33 @@ export function ChatPage({
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file || !db || !activeGroup?.id || !firebaseUser?.uid) return;
-    if (file.size > MAX_UPLOAD_BYTES) {
+    if (file.size > MAX_UPLOAD_BYTES * 2) {
       showToast(t('fileTooLarge'), 'error');
       return;
     }
     setShowFeatureBox(false);
     setUploadingFile(true);
+    setUploadProgress(5);
     try {
-      const url = await uploadFileToStorage(`chat/${activeGroup.id}/${safeFileName(file.name)}`, file);
+      const compressed = await compressImageFile(file, 1280, 0.78);
+      if (compressed.blob.size > MAX_UPLOAD_BYTES) {
+        showToast(t('fileTooLarge'), 'error');
+        return;
+      }
+      const url = await uploadFileToStorage(
+        `chat/${activeGroup.id}/${safeFileName(compressed.fileName)}`,
+        compressed.blob,
+        {
+          contentType: compressed.contentType,
+          onProgress: (pct) => setUploadProgress(pct),
+        }
+      );
       await postMessageDoc({ type: 'image', text: '', mediaUrl: url }, '📷 Photo');
     } catch (err) {
       showToast(formatFriendlyError(err, lang), 'error');
     } finally {
       setUploadingFile(false);
+      setUploadProgress(0);
     }
   };
 
@@ -406,23 +421,36 @@ export function ChatPage({
     }
     setShowFeatureBox(false);
     setUploadingFile(true);
+    setUploadProgress(5);
     try {
-      const url = await uploadFileToStorage(`chat/${activeGroup.id}/files/${safeFileName(file.name)}`, file);
+      const isImg = file.type.startsWith('image/');
+      const prepared = isImg
+        ? await compressImageFile(file, 1280, 0.78)
+        : { blob: file, contentType: file.type || 'application/octet-stream', fileName: file.name };
+      const url = await uploadFileToStorage(
+        `chat/${activeGroup.id}/files/${safeFileName(prepared.fileName)}`,
+        prepared.blob,
+        {
+          contentType: prepared.contentType,
+          onProgress: (pct) => setUploadProgress(pct),
+        }
+      );
       await postMessageDoc(
         {
-          type: 'file',
+          type: isImg ? 'image' : 'file',
           text: '',
           mediaUrl: url,
-          fileName: file.name.slice(0, 180),
-          mimeType: file.type || 'application/octet-stream',
+          fileName: prepared.fileName.slice(0, 180),
+          mimeType: prepared.contentType,
         },
-        `📎 ${file.name}`
+        isImg ? '📷 Photo' : `📎 ${prepared.fileName}`
       );
       showToast(t('fileUploadSuccess'), 'success');
     } catch (err) {
       showToast(formatFriendlyError(err, lang), 'error');
     } finally {
       setUploadingFile(false);
+      setUploadProgress(0);
     }
   };
 
@@ -1147,8 +1175,27 @@ export function ChatPage({
 
       {/* Upload / Location indicator */}
       {(uploadingFile || sharingLocation) && (
-        <div className="px-4 py-1.5 bg-emerald-50 dark:bg-emerald-950/60 border-t border-emerald-200/60 dark:border-emerald-800/60 text-[11px] font-medium text-emerald-800 dark:text-emerald-200 shrink-0">
-          {sharingLocation ? t('sendingLocation') : t('loading')}
+        <div className="px-4 py-2 bg-emerald-50 dark:bg-emerald-950/60 border-t border-emerald-200/60 dark:border-emerald-800/60 text-[11px] font-medium text-emerald-800 dark:text-emerald-200 shrink-0 space-y-1">
+          <div className="flex items-center justify-between gap-2">
+            <span>
+              {sharingLocation
+                ? t('sendingLocation')
+                : lang === 'bn'
+                  ? 'ছবি/ফাইল আপলোড হচ্ছে...'
+                  : 'Uploading...'}
+            </span>
+            {uploadingFile && (
+              <span className="tabular-nums font-bold">{uploadProgress}%</span>
+            )}
+          </div>
+          {uploadingFile && (
+            <div className="h-1.5 w-full rounded-full bg-emerald-200/70 dark:bg-emerald-900 overflow-hidden">
+              <div
+                className="h-full bg-emerald-700 dark:bg-amber-400 transition-all duration-150"
+                style={{ width: `${Math.max(4, uploadProgress)}%` }}
+              />
+            </div>
+          )}
         </div>
       )}
 

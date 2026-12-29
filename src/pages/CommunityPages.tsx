@@ -275,15 +275,17 @@ export function NoticesPage({
 
       {showPostModal && (
         <div
-          className="fixed inset-0 z-[75] flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-[75] flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-sm overflow-y-auto pt-6"
           onClick={() => !saving && setShowPostModal(false)}
         >
           <form
             onSubmit={handlePostNotice}
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-[460px] rounded-t-3xl sm:rounded-3xl bg-white dark:bg-slate-900 p-5 space-y-3 animate-sheet-up max-h-[90dvh] overflow-y-auto pb-safe"
+            className="w-full max-w-[460px] rounded-t-3xl sm:rounded-3xl bg-white dark:bg-slate-900 p-5 space-y-3 animate-sheet-up max-h-[92dvh] overflow-y-auto pb-40 overscroll-contain"
           >
-            <div className="flex items-center justify-between">
+            <div className="sticky top-0 z-10 -mx-5 -mt-5 px-5 pt-4 pb-3 bg-white dark:bg-slate-900 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
               <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">{t('postNotice')}</h2>
               <button
                 type="button"

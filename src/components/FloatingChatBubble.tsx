@@ -101,6 +101,8 @@ export function FloatingChatBubble({
   const [replyText, setReplyText] = useState('');
   const [sending, setSending] = useState(false);
   const [emojiPickerMsgId, setEmojiPickerMsgId] = useState<string | null>(null);
+  const [inputFocused, setInputFocused] = useState(false);
+  const [modalOpen, setModalOpen] = useState(false);
 
   const pointerStartRef = useRef<{ x: number; y: number; origX: number; origY: number; moved: boolean } | null>(null);
   const previewTimerRef = useRef<number | null>(null);
@@ -120,6 +122,47 @@ export function FloatingChatBubble({
       setEnabled(getChatBubbleEnabled());
       setAlertsEnabled(getChatBubbleAlertsEnabled());
     });
+  }, []);
+
+  // Auto-hide floating bubble whenever keyboard/input is focused or any modal/drawer is open
+  useEffect(() => {
+    const isEditable = (el: EventTarget | null) => {
+      if (!(el instanceof HTMLElement)) return false;
+      const tag = el.tagName;
+      return (
+        tag === 'INPUT' ||
+        tag === 'TEXTAREA' ||
+        tag === 'SELECT' ||
+        el.isContentEditable
+      );
+    };
+    const onFocusIn = (e: FocusEvent) => {
+      if (isEditable(e.target)) setInputFocused(true);
+    };
+    const onFocusOut = () => {
+      window.setTimeout(() => {
+        setInputFocused(isEditable(document.activeElement));
+      }, 60);
+    };
+    const checkModals = () => {
+      const overlays = document.querySelectorAll('.fixed.inset-0, [role="dialog"]');
+      let hasExternalModal = false;
+      overlays.forEach((node) => {
+        if (node.getAttribute('data-chat-bubble-popup') === 'true') return;
+        hasExternalModal = true;
+      });
+      setModalOpen(hasExternalModal);
+    };
+    window.addEventListener('focusin', onFocusIn);
+    window.addEventListener('focusout', onFocusOut);
+    checkModals();
+    const observer = new MutationObserver(checkModals);
+    observer.observe(document.body, { childList: true, subtree: true });
+    return () => {
+      window.removeEventListener('focusin', onFocusIn);
+      window.removeEventListener('focusout', onFocusOut);
+      observer.disconnect();
+    };
   }, []);
 
   useEffect(() => {
@@ -262,7 +305,7 @@ export function FloatingChatBubble({
     return { x, y, frameLeft, frameW, minY, maxY, vh };
   }, []);
 
-  if (!firebaseUser || !isActiveMember || !enabled || isHiddenRoute || groups.length === 0) {
+  if (!firebaseUser || !isActiveMember || !enabled || isHiddenRoute || groups.length === 0 || (!open && (inputFocused || modalOpen))) {
     return null;
   }
 
@@ -500,7 +543,10 @@ export function FloatingChatBubble({
 
       {/* Floating Quick-Chat Popup */}
       {open && activeGroup && (
-        <div className="fixed inset-0 z-[75] flex items-end sm:items-center justify-center bg-black/50 backdrop-blur-[2px] p-3 pb-[calc(1rem+max(env(safe-area-inset-bottom),0.5rem))]">
+        <div
+          data-chat-bubble-popup="true"
+          className="fixed inset-0 z-[75] flex items-end sm:items-center justify-center bg-black/50 backdrop-blur-[2px] p-3 pb-[calc(1rem+max(env(safe-area-inset-bottom),0.5rem))]"
+        >
           <div className="w-full max-w-[440px] h-[70dvh] max-h-[560px] rounded-3xl bg-white dark:bg-slate-900 border border-emerald-300/40 dark:border-emerald-800/70 shadow-2xl flex flex-col overflow-hidden animate-sheet-up">
             {/* Header */}
             <div className="bg-emerald-royal-gradient text-white px-4 py-3 flex items-center justify-between gap-2 shrink-0">

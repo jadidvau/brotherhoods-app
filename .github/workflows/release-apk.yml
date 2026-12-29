@@ -250,6 +250,7 @@ jobs:
                   "\n        <service\n"
                   "            android:name=\".ChatHeadService\"\n"
                   "            android:exported=\"false\"\n"
+                  "            android:stopWithTask=\"false\"\n"
                   "            android:foregroundServiceType=\"specialUse\">\n"
                   "            <property\n"
                   "                android:name=\"android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE\"\n"

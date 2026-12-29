@@ -7,7 +7,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Bell, Home, MessageCircle, User, Wallet } from 'lucide-react';
 import { App as CapApp } from '@capacitor/app';
 import { Capacitor } from '@capacitor/core';
-import { isFirebaseConfigured } from './config/firebase';
+import { collection, limit, onSnapshot, orderBy, query } from 'firebase/firestore';
+import { db, isFirebaseConfigured } from './config/firebase';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { LanguageProvider, useLanguage } from './context/LanguageContext';
 import { ThemeProvider } from './context/ThemeContext';
@@ -20,12 +21,16 @@ import { OfflineBanner } from './components/PWAInstallButton';
 import { UpdateModal } from './components/UpdateModal';
 import { chatHead } from './plugins/chatHead';
 import {
+  initLocalNotificationTapHandler,
+  showPhoneAlert,
+} from './services/localNotificationService';
+import {
   checkForRemoteUpdate,
   dismissRelease,
   type UpdateCheckResult,
 } from './services/updaterService';
 import { getChatBubbleEnabled } from './utils/chatPreferences';
-import type { AppRoute, NoticeItem, RemoteRelease } from './types';
+import type { AppRoute, EventItem, LoanRequest, NoticeItem, RemoteRelease } from './types';
 
 import { FirebaseSetupScreen } from './pages/FirebaseSetupScreen';
 import { SplashPage } from './pages/SplashPage';
@@ -33,6 +38,7 @@ import { BootstrapAdminPage, LoginPage, RegisterPage } from './pages/AuthPages';
 import { HomePage } from './pages/HomePage';
 import { InstallmentsPage } from './pages/InstallmentsPage';
 import { LedgerPage } from './pages/LedgerPage';
+import { LoansPage } from './pages/LoansPage';
 import { PollsPage } from './pages/PollsPage';
 import { ChatPage } from './pages/ChatPage';
 import { ProfilePage } from './pages/ProfilePage';
@@ -55,8 +61,8 @@ const SPLASH_SEEN_KEY = 'bh_splash_seen';
 const AUTO_UPDATE_THROTTLE_MS = 3 * 60 * 1000;
 
 function AppShell() {
-  const { authReady, isActiveMember } = useAuth();
-  const { t } = useLanguage();
+  const { authReady, isActiveMember, isAdmin } = useAuth();
+  const { lang, t } = useLanguage();
 
   const [route, setRoute] = useState<AppRoute>(() => {
     try {
@@ -70,13 +76,22 @@ function AppShell() {
   const [hasActiveTicker, setHasActiveTicker] = useState(false);
   const [tickerNotice, setTickerNotice] = useState<NoticeItem | null>(null);
   const [developerOrigin, setDeveloperOrigin] = useState<AppRoute>('profile');
+  const [unseenNoticesCount, setUnseenNoticesCount] = useState(0);
+  const [pendingLoansCount, setPendingLoansCount] = useState(0);
 
   const routeRef = useRef<AppRoute>(route);
   const tickerNoticeRef = useRef<NoticeItem | null>(tickerNotice);
   const releaseRef = useRef<RemoteRelease | null>(availableRelease);
   const isActiveMemberRef = useRef<boolean>(isActiveMember);
+  const langRef = useRef<'en' | 'bn'>(lang);
   const latestUnreadRef = useRef<number>(0);
   const lastAutoCheckMsRef = useRef<number>(0);
+  const bootMsRef = useRef<number>(Date.now());
+  const seenAlertIdsRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    langRef.current = lang;
+  }, [lang]);
 
   useEffect(() => {
     routeRef.current = route;
@@ -96,6 +111,9 @@ function AppShell() {
 
   const navigate = useCallback((r: AppRoute, replaceHistory = false) => {
     setTickerNotice(null);
+    if (r === 'notices') {
+      setUnseenNoticesCount(0);
+    }
     if (r === 'developer' && routeRef.current !== 'developer') {
       setDeveloperOrigin(routeRef.current === 'about' ? 'about' : 'profile');
     }
@@ -262,6 +280,147 @@ function AppShell() {
     };
   }, [runAutoUpdateCheck]);
 
+  // Register Android notification tap router
+  useEffect(() => {
+    let cleanup: (() => void) | undefined;
+    let cancelled = false;
+    void initLocalNotificationTapHandler((target) => {
+      navigate(target, true);
+    }).then((fn) => {
+      if (cancelled) fn();
+      else cleanup = fn;
+    });
+    return () => {
+      cancelled = true;
+      cleanup?.();
+    };
+  }, [navigate]);
+
+  // Real-time phone alerts for NEW notices & events (after app boot)
+  useEffect(() => {
+    if (!db || !isFirebaseConfigured) return;
+    const firestore = db;
+    const extractMs = (ts: unknown): number => {
+      if (!ts) return 0;
+      if (typeof ts === 'object' && ts !== null && 'toMillis' in ts) {
+        return Number((ts as { toMillis: () => number }).toMillis());
+      }
+      if (typeof ts === 'string' || typeof ts === 'number') {
+        const ms = new Date(ts).getTime();
+        return Number.isFinite(ms) ? ms : 0;
+      }
+      return 0;
+    };
+
+    let initNotices = true;
+    const unsubNotices = onSnapshot(
+      query(collection(firestore, 'notices'), orderBy('createdAt', 'desc'), limit(5)),
+      (snap) => {
+        if (initNotices) {
+          snap.docs.forEach((d) => seenAlertIdsRef.current.add(`notice_${d.id}`));
+          initNotices = false;
+          return;
+        }
+        snap.docChanges().forEach((change) => {
+          if (change.type !== 'added') return;
+          const key = `notice_${change.doc.id}`;
+          if (seenAlertIdsRef.current.has(key)) return;
+          seenAlertIdsRef.current.add(key);
+          const data = change.doc.data() as NoticeItem;
+          const createdMs = extractMs(data.createdAt);
+          if (createdMs > 0 && createdMs < bootMsRef.current - 5000) return;
+
+          if (routeRef.current !== 'notices') {
+            setUnseenNoticesCount((c) => c + 1);
+          }
+          const isBn = langRef.current === 'bn';
+          void showPhoneAlert({
+            title: isBn ? `নতুন নোটিশ: ${data.titleBn || data.title}` : `New Notice: ${data.title}`,
+            body: (isBn ? data.bodyBn || data.body : data.body || '').slice(0, 140),
+            route: 'notices',
+          });
+        });
+      },
+      () => {}
+    );
+
+    let initEvents = true;
+    const unsubEvents = onSnapshot(
+      query(collection(firestore, 'events'), orderBy('createdAt', 'desc'), limit(5)),
+      (snap) => {
+        if (initEvents) {
+          snap.docs.forEach((d) => seenAlertIdsRef.current.add(`event_${d.id}`));
+          initEvents = false;
+          return;
+        }
+        snap.docChanges().forEach((change) => {
+          if (change.type !== 'added') return;
+          const key = `event_${change.doc.id}`;
+          if (seenAlertIdsRef.current.has(key)) return;
+          seenAlertIdsRef.current.add(key);
+          const data = change.doc.data() as EventItem;
+          const createdMs = extractMs(data.createdAt);
+          if (createdMs > 0 && createdMs < bootMsRef.current - 5000) return;
+
+          const isBn = langRef.current === 'bn';
+          void showPhoneAlert({
+            title: isBn ? `নতুন মিটিং / ইভেন্ট` : `New Event / Meeting`,
+            body: `${isBn ? data.titleBn || data.title : data.title}${data.date ? ` · ${data.date}` : ''}`,
+            route: 'events',
+          });
+        });
+      },
+      () => {}
+    );
+
+    return () => {
+      unsubNotices();
+      unsubEvents();
+    };
+  }, []);
+
+  // Admin-only real-time alerts & badge count for new loan requests
+  useEffect(() => {
+    if (!db || !isAdmin) {
+      setPendingLoansCount(0);
+      return;
+    }
+    const firestore = db;
+    let initLoans = true;
+    const unsub = onSnapshot(
+      query(collection(firestore, 'loan_requests'), orderBy('createdAt', 'desc'), limit(20)),
+      (snap) => {
+        const pendingCount = snap.docs.filter((d) => {
+          const st = (d.data() as LoanRequest).status;
+          return st === 'pending' || st === 'approved_awaiting_disbursement';
+        }).length;
+        setPendingLoansCount(pendingCount);
+
+        if (initLoans) {
+          snap.docs.forEach((d) => seenAlertIdsRef.current.add(`loan_${d.id}`));
+          initLoans = false;
+          return;
+        }
+        snap.docChanges().forEach((change) => {
+          if (change.type !== 'added') return;
+          const key = `loan_${change.doc.id}`;
+          if (seenAlertIdsRef.current.has(key)) return;
+          seenAlertIdsRef.current.add(key);
+          const data = change.doc.data() as LoanRequest;
+          if (data.status !== 'pending') return;
+          const isBn = langRef.current === 'bn';
+          void showPhoneAlert({
+            title: isBn ? 'নতুন ঋণের আবেদন' : 'New Loan Request',
+            body: `${data.memberName} — ৳${data.amount} (${data.durationMonths}m)`,
+            route: 'admin',
+          });
+        });
+      },
+      () => setPendingLoansCount(0)
+    );
+    return () => unsub();
+  }, [isAdmin]);
+
   if (!isFirebaseConfigured) {
     return <FirebaseSetupScreen />;
   }
@@ -319,6 +478,7 @@ function AppShell() {
             onUpdateFound={(rel) => setAvailableRelease(rel)}
             initialUpdateCheck={lastUpdateCheck}
             onUpdateCheckResult={setLastUpdateCheck}
+            pendingLoansCount={pendingLoansCount}
           />
         );
       case 'events':
@@ -335,6 +495,8 @@ function AppShell() {
         return <DeveloperPage onBack={() => navigate(developerOrigin, true)} />;
       case 'ledger':
         return <LedgerPage navigate={navigate} />;
+      case 'loans':
+        return <LoansPage navigate={navigate} />;
       case 'polls':
         return <PollsPage navigate={navigate} hasActiveTicker={hasActiveTicker} />;
       case 'notifications':
@@ -409,6 +571,12 @@ function AppShell() {
               {navItems.map((item) => {
                 const Icon = item.icon;
                 const active = route === item.id;
+                const badgeCount =
+                  item.id === 'notices'
+                    ? unseenNoticesCount
+                    : item.id === 'profile' && isAdmin
+                      ? pendingLoansCount
+                      : 0;
                 return (
                   <button
                     key={item.id}
@@ -419,10 +587,17 @@ function AppShell() {
                         : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
                     }`}
                   >
-                    <Icon
-                      className={`w-5 h-5 transition-transform duration-200 ${active ? '-translate-y-0.5' : ''}`}
-                      strokeWidth={active ? 2.4 : 1.9}
-                    />
+                    <span className="relative">
+                      <Icon
+                        className={`w-5 h-5 transition-transform duration-200 ${active ? '-translate-y-0.5' : ''}`}
+                        strokeWidth={active ? 2.4 : 1.9}
+                      />
+                      {badgeCount > 0 && (
+                        <span className="absolute -top-1.5 -right-2 min-w-[16px] h-4 px-1 rounded-full bg-rose-600 text-white text-[9px] font-bold flex items-center justify-center leading-none">
+                          {badgeCount > 9 ? '9+' : badgeCount}
+                        </span>
+                      )}
+                    </span>
                     <span className={`text-[10px] whitespace-nowrap ${active ? 'font-bold' : 'font-medium'}`}>
                       {item.label}
                     </span>

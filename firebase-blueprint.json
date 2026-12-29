@@ -265,6 +265,43 @@
         "read": { "type": "boolean" }
       },
       "required": ["targetUid", "titleEn", "read"]
+    },
+    "LoanRequest": {
+      "title": "LoanRequest",
+      "description": "Private member loan request with admin/physical manager workflow.",
+      "type": "object",
+      "properties": {
+        "memberUid": { "type": "string", "maxLength": 128 },
+        "memberId": { "type": "string", "maxLength": 40 },
+        "memberName": { "type": "string", "maxLength": 120 },
+        "amount": { "type": "number" },
+        "reason": { "type": "string", "maxLength": 800 },
+        "payoutMethod": { "type": "string", "enum": ["bkash", "nagad", "rocket", "cash"] },
+        "accountNumber": { "type": "string", "maxLength": 80 },
+        "durationMonths": { "type": "number" },
+        "status": { "type": "string", "enum": ["pending", "approved_awaiting_disbursement", "disbursed", "completed", "rejected"] },
+        "paidAmount": { "type": "number" },
+        "remainingBalance": { "type": "number" },
+        "totalInstallments": { "type": "number" },
+        "paidInstallments": { "type": "number" }
+      },
+      "required": ["memberUid", "memberName", "amount", "reason", "payoutMethod", "accountNumber", "durationMonths", "status"]
+    },
+    "LoanInstallment": {
+      "title": "LoanInstallment",
+      "description": "Private monthly loan repayment installment.",
+      "type": "object",
+      "properties": {
+        "loanId": { "type": "string", "maxLength": 128 },
+        "memberUid": { "type": "string", "maxLength": 128 },
+        "memberName": { "type": "string", "maxLength": 120 },
+        "installmentNumber": { "type": "number" },
+        "totalInstallments": { "type": "number" },
+        "dueMonth": { "type": "string", "maxLength": 16 },
+        "amount": { "type": "number" },
+        "status": { "type": "string", "enum": ["unpaid", "pending_verification", "paid"] }
+      },
+      "required": ["loanId", "memberUid", "installmentNumber", "totalInstallments", "dueMonth", "amount", "status"]
     }
   },
   "firestore": {
@@ -297,6 +334,8 @@
     "/groups/{groupId}/messages/{messageId}": { "schema": { "$ref": "#/entities/Message" }, "description": "Group chat messages." },
     "/groups/{groupId}/typing/{uid}": { "type": "object", "schema": "TypingState", "description": "Live typing indicator." },
     "/presence/{uid}": { "schema": "PresenceState", "description": "Member online/last-seen presence." },
-    "/notifications/{notifId}": { "schema": { "$ref": "#/entities/Notification" }, "description": "In-app and FCM notifications." }
+    "/notifications/{notifId}": { "schema": { "$ref": "#/entities/Notification" }, "description": "In-app and FCM notifications." },
+    "/loan_requests/{loanId}": { "schema": { "$ref": "#/entities/LoanRequest" }, "description": "Private member loan requests." },
+    "/loan_installments/{instId}": { "schema": { "$ref": "#/entities/LoanInstallment" }, "description": "Private monthly loan repayment installments." }
   }
 }

@@ -166,10 +166,12 @@ export interface MemberInstallmentOverride {
 export interface InstallmentRecord {
   id?: string;
   uid: string;
+  memberUid?: string;
   memberId?: string | null;
   memberName?: string;
   year: number;
   month: number;
+  billingMonth?: string;
   amount: number;
   status: 'paid' | 'pending';
   paymentId?: string;
@@ -180,10 +182,12 @@ export interface InstallmentRecord {
 export interface PaymentSubmission {
   id?: string;
   uid: string;
+  memberUid?: string;
   memberId?: string | null;
   memberName?: string;
   year: number;
   months: number[];
+  billingMonth?: string;
   monthAmounts?: Record<string, number>;
   ratePerMonth?: number;
   subtotal: number;
@@ -208,10 +212,12 @@ export interface ReceiptRecord {
   receiptNumber: string;
   paymentId?: string;
   uid: string;
+  memberUid?: string;
   memberId?: string | null;
   memberName?: string;
   year: number;
   months: number[];
+  billingMonth?: string;
   amount: number;
   charge: number;
   totalPaid: number;
@@ -442,6 +448,62 @@ export interface RemoteRelease {
   htmlUrl?: string;
 }
 
+export type LoanStatus =
+  | 'pending'
+  | 'approved_awaiting_disbursement'
+  | 'disbursed'
+  | 'completed'
+  | 'rejected';
+
+export type LoanPayoutMethod = 'bkash' | 'nagad' | 'rocket' | 'cash';
+
+export interface LoanRequest {
+  id?: string;
+  memberUid: string;
+  memberId?: string | null;
+  memberName: string;
+  amount: number;
+  reason: string;
+  payoutMethod: LoanPayoutMethod;
+  accountNumber: string;
+  durationMonths: 1 | 3 | 6;
+  status: LoanStatus;
+  assignedManagerUid?: string | null;
+  assignedManagerName?: string | null;
+  disbursementTrxId?: string | null;
+  disbursementNote?: string | null;
+  disbursedAt?: unknown;
+  rejectionReason?: string | null;
+  paidAmount: number;
+  remainingBalance: number;
+  totalInstallments: number;
+  paidInstallments: number;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface LoanInstallment {
+  id?: string;
+  loanId: string;
+  memberUid: string;
+  memberId?: string | null;
+  memberName: string;
+  installmentNumber: number;
+  totalInstallments: number;
+  dueMonth: string; // YYYY-MM
+  amount: number;
+  status: 'unpaid' | 'pending_verification' | 'paid';
+  repaymentMethod?: LoanPayoutMethod | null;
+  repaymentTrxId?: string | null;
+  repaymentSenderNumber?: string | null;
+  repaymentNote?: string | null;
+  repaymentSubmittedAt?: unknown;
+  paidAt?: unknown;
+  verifiedBy?: string | null;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
 export type AppRoute =
   | 'splash'
   | 'home'
@@ -458,6 +520,7 @@ export type AppRoute =
   | 'about'
   | 'developer'
   | 'ledger'
+  | 'loans'
   | 'polls'
   | 'notifications'
   | 'meetings'
