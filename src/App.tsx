@@ -17,8 +17,9 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { LiveNoticeTicker } from './components/LiveNoticeTicker';
 import { FloatingChatBubble } from './components/FloatingChatBubble';
 import { NoticeDetailModal } from './components/NoticeDetailModal';
-import { OfflineBanner } from './components/PWAInstallButton';
+import { IOSInstallBanner, OfflineBanner } from './components/PWAInstallButton';
 import { UpdateModal } from './components/UpdateModal';
+import { isIOSWeb } from './utils/nativePermissions';
 import { chatHead } from './plugins/chatHead';
 import {
   initLocalNotificationTapHandler,
@@ -167,7 +168,7 @@ function AppShell() {
   }, []);
 
   const runAutoUpdateCheck = useCallback(async (respectDedupe = false) => {
-    if (!isFirebaseConfigured) return;
+    if (!isFirebaseConfigured || isIOSWeb()) return;
     const now = Date.now();
     if (respectDedupe && now - lastAutoCheckMsRef.current < AUTO_UPDATE_DEDUPE_MS) {
       return;
@@ -554,12 +555,13 @@ function AppShell() {
 
   return (
     <div className="min-h-dvh bg-slate-200/70 dark:bg-black flex justify-center">
-      <div className="w-full max-w-[480px] min-h-dvh bg-slate-50 dark:bg-slate-950 shadow-xl flex flex-col relative overflow-x-clip">
+      <div className="w-full max-w-[480px] min-h-dvh bg-slate-50 dark:bg-slate-950 shadow-xl flex flex-col relative overflow-x-clip px-safe">
         <div
           aria-hidden="true"
           className="sticky top-0 z-50 w-full h-[env(safe-area-inset-top)] bg-[#064E3B] shrink-0"
         />
         <OfflineBanner />
+        {route !== 'splash' && <IOSInstallBanner />}
         <main className={`flex-1 transition-[padding] duration-300 ${mainPaddingClass}`}>
           <div key={route} className={route === 'chat' ? 'h-full' : 'animate-fade-up'}>
             {renderPage()}
@@ -653,7 +655,7 @@ function AppShell() {
           onClose={() => setTickerNotice(null)}
         />
 
-        {availableRelease && (
+        {availableRelease && !isIOSWeb() && (
           <UpdateModal
             release={availableRelease}
             onDismiss={() => {

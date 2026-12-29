@@ -52,6 +52,7 @@ import { BLOOD_GROUPS, normalizeMobile } from '../utils/format';
 import {
   getWebNotificationPermission,
   isAndroidNative,
+  isIOSWeb,
   openAndroidNotificationSettings,
   openAndroidOverlaySettings,
   requestAlertPermission,
@@ -436,30 +437,32 @@ export function ProfilePage({
             </button>
           </div>
         </div>
-        <button onClick={() => void handleCheckUpdate()} className="w-full min-h-[56px] px-4 py-2 flex items-center justify-between gap-3 text-left text-sm text-slate-800 dark:text-slate-200">
-          <span className="flex items-center gap-3 min-w-0">
-            <DownloadCloud className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
-            <span className="min-w-0">
-              <span className="block">{t('checkForUpdates')}</span>
-              {updateSubLabel && (
-                <span
-                  className={`block text-[11px] truncate ${
-                    updateCheck?.status === 'error'
-                      ? 'text-rose-600 dark:text-rose-400'
-                      : updateCheck?.hasUpdate
-                        ? 'text-amber-700 dark:text-amber-300 font-semibold'
-                        : 'text-slate-500 dark:text-slate-400'
-                  }`}
-                >
-                  {updateSubLabel}
-                </span>
-              )}
+        {!isIOSWeb() && (
+          <button onClick={() => void handleCheckUpdate()} className="w-full min-h-[56px] px-4 py-2 flex items-center justify-between gap-3 text-left text-sm text-slate-800 dark:text-slate-200">
+            <span className="flex items-center gap-3 min-w-0">
+              <DownloadCloud className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
+              <span className="min-w-0">
+                <span className="block">{t('checkForUpdates')}</span>
+                {updateSubLabel && (
+                  <span
+                    className={`block text-[11px] truncate ${
+                      updateCheck?.status === 'error'
+                        ? 'text-rose-600 dark:text-rose-400'
+                        : updateCheck?.hasUpdate
+                          ? 'text-amber-700 dark:text-amber-300 font-semibold'
+                          : 'text-slate-500 dark:text-slate-400'
+                    }`}
+                  >
+                    {updateSubLabel}
+                  </span>
+                )}
+              </span>
             </span>
-          </span>
-          <span className="text-xs font-mono-data text-slate-500 dark:text-slate-400 shrink-0">
-            {checkingUpdate ? '...' : `v${APP_VERSION_NAME}-${APP_VERSION_CODE}`}
-          </span>
-        </button>
+            <span className="text-xs font-mono-data text-slate-500 dark:text-slate-400 shrink-0">
+              {checkingUpdate ? '...' : `v${APP_VERSION_NAME}-${APP_VERSION_CODE}`}
+            </span>
+          </button>
+        )}
         <WhatsAppHelpButton variant="menu" whatsappNumber={orgSettings?.supportWhatsapp || orgSettings?.phone} />
         <button onClick={() => navigate('developer')} className="w-full min-h-[52px] px-4 flex items-center justify-between text-sm text-slate-800 dark:text-slate-200">
           <span className="flex items-center gap-3"><Code2 className="w-4 h-4 text-amber-600 dark:text-amber-400" />{t('aboutDeveloper')}</span>

@@ -1,6 +1,9 @@
 import { useEffect, useState } from 'react';
 import { Download, Share, WifiOff, X } from 'lucide-react';
 import { useLanguage } from '../context/LanguageContext';
+import { isIOSDevice, isIOSWeb, isStandaloneMode } from '../utils/nativePermissions';
+
+const IOS_HINT_DISMISSED_KEY = 'bh_ios_install_hint_dismissed_v1';
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -9,17 +12,12 @@ interface BeforeInstallPromptEvent extends Event {
 
 export function usePWAInstall() {
   const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
-  const [isInstalled, setIsInstalled] = useState(false);
-  const [isIOS, setIsIOS] = useState(false);
+  const [isInstalled, setIsInstalled] = useState(() => isStandaloneMode());
+  const [isIOS, setIsIOS] = useState(() => isIOSDevice());
 
   useEffect(() => {
-    const isStandalone =
-      window.matchMedia('(display-mode: standalone)').matches ||
-      (window.navigator as unknown as { standalone?: boolean }).standalone === true;
-    setIsInstalled(isStandalone);
-
-    const ua = window.navigator.userAgent.toLowerCase();
-    setIsIOS(/iphone|ipad|ipod/.test(ua));
+    setIsInstalled(isStandaloneMode());
+    setIsIOS(isIOSDevice());
 
     const handleBeforeInstall = (e: Event) => {
       e.preventDefault();
@@ -134,6 +132,59 @@ export function PWAInstallButton({ compact = false }: { compact?: boolean }) {
   }
 
   return null;
+}
+
+export function IOSInstallBanner() {
+  const { lang } = useLanguage();
+  const [visible, setVisible] = useState(() => {
+    if (!isIOSWeb() || isStandaloneMode()) return false;
+    try {
+      return localStorage.getItem(IOS_HINT_DISMISSED_KEY) !== '1';
+    } catch {
+      return true;
+    }
+  });
+
+  if (!visible) return null;
+
+  const dismiss = () => {
+    setVisible(false);
+    try {
+      localStorage.setItem(IOS_HINT_DISMISSED_KEY, '1');
+    } catch {
+      // ignore storage errors
+    }
+  };
+
+  return (
+    <div
+      role="status"
+      className="bg-emerald-950 text-emerald-50 border-b border-amber-400/35 px-3.5 py-2.5 flex items-center gap-2.5 text-xs animate-fade-up"
+    >
+      <span className="w-7 h-7 rounded-lg bg-amber-400/20 border border-amber-400/40 text-amber-300 flex items-center justify-center shrink-0">
+        <Share className="w-3.5 h-3.5" />
+      </span>
+      <p className="flex-1 min-w-0 leading-snug font-medium">
+        {lang === 'bn' ? (
+          <>
+            <strong className="text-amber-300">আইফোনে ইনস্টল করুন:</strong> Share (↑) ট্যাপ করুন → Add to Home Screen
+          </>
+        ) : (
+          <>
+            <strong className="text-amber-300">Install on iPhone:</strong> Tap Share (↑) → Add to Home Screen
+          </>
+        )}
+      </p>
+      <button
+        type="button"
+        onClick={dismiss}
+        aria-label={lang === 'bn' ? 'বন্ধ করুন' : 'Dismiss'}
+        className="w-7 h-7 rounded-lg hover:bg-white/10 text-emerald-200 flex items-center justify-center shrink-0 transition-colors"
+      >
+        <X className="w-4 h-4" />
+      </button>
+    </div>
+  );
 }
 
 export function OfflineBanner() {
