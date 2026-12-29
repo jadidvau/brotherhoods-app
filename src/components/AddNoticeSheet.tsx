@@ -129,7 +129,7 @@ export function AddNoticeSheet({ open, onClose }: AddNoticeSheetProps) {
       role="dialog"
       aria-modal="true"
       aria-label={lang === 'bn' ? 'নতুন নোটিশ' : 'Add Notice'}
-      className="fixed inset-0 z-[100] flex flex-col bg-slate-50 dark:bg-emerald-950"
+      className="fixed inset-0 z-[999] flex flex-col bg-slate-50 dark:bg-emerald-950"
     >
       {/* Sticky Top Header */}
       <header className="shrink-0 bg-white dark:bg-emerald-950 border-b border-slate-200 dark:border-emerald-900 pt-[max(env(safe-area-inset-top),0.75rem)] pb-3 px-4">
@@ -163,7 +163,7 @@ export function AddNoticeSheet({ open, onClose }: AddNoticeSheetProps) {
       {/* Full-Height Scrollable Form Body (no items-center / justify-center) */}
       <form
         onSubmit={handlePostNotice}
-        className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 py-4 pb-28 space-y-4"
+        className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 py-4 pb-24 space-y-4"
       >
         <div className="w-full max-w-[480px] mx-auto space-y-4">
           <div className="space-y-1.5">
