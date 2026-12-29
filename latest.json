@@ -1,8 +1,8 @@
 {
-  "version": "1.5.2",
-  "buildCode": 12,
-  "tag": "v1.5.2-12",
-  "apkUrl": "https://github.com/jadidvau/brotherhoods-app/releases/download/v1.5.2-12/brotherhoods-v1.5.2-12.apk",
+  "version": "1.5.3",
+  "buildCode": 13,
+  "tag": "v1.5.3-13",
+  "apkUrl": "https://github.com/jadidvau/brotherhoods-app/releases/download/v1.5.3-13/brotherhoods-v1.5.3-13.apk",
   "forceUpdate": true,
   "notes": "Latest Brotherhood'S update"
 }
