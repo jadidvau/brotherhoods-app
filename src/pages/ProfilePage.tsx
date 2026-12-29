@@ -34,6 +34,7 @@ import { EConsentProofModal } from '../components/EConsent';
 import { EmptyState } from '../components/EmptyState';
 import { PWAInstallButton } from '../components/PWAInstallButton';
 import { WhatsAppHelpButton } from '../components/WhatsAppHelpButton';
+import { chatHead } from '../plugins/chatHead';
 import { checkForRemoteUpdate, type UpdateCheckResult } from '../services/updaterService';
 import { safeFileName, uploadFileToStorage } from '../services/storageService';
 import type { AppRoute, BloodGroup, RemoteRelease } from '../types';
@@ -104,8 +105,15 @@ export function ProfilePage({
     return () => URL.revokeObjectURL(url);
   }, [photoFile]);
 
-  const handleToggleBubble = () => {
+  const handleToggleBubble = async () => {
     const next = !bubbleEnabled;
+    if (next && isAndroidNative()) {
+      const granted = await chatHead.canDrawOverlays();
+      if (!granted) {
+        showToast(t('overlayPermissionRequiredNotice'), 'info');
+        void chatHead.requestOverlayPermission();
+      }
+    }
     setBubbleEnabled(next);
     setChatBubbleEnabled(next);
   };
@@ -223,7 +231,7 @@ export function ProfilePage({
   const handleCheckUpdate = async () => {
     setCheckingUpdate(true);
     try {
-      const res = await checkForRemoteUpdate();
+      const res = await checkForRemoteUpdate({ manual: true });
       setUpdateCheck(res);
       onUpdateCheckResult?.(res);
       if (res.status === 'error') {
@@ -239,7 +247,7 @@ export function ProfilePage({
         status: 'error',
         hasUpdate: false,
         release: null,
-        error: 'Could not check for updates',
+        error: 'Could not check for updates right now.',
       };
       setUpdateCheck(failed);
       onUpdateCheckResult?.(failed);
@@ -253,14 +261,7 @@ export function ProfilePage({
     if (!updateCheck) return null;
     if (updateCheck.status === 'error') return t('couldNotCheckUpdates');
     if (updateCheck.release) {
-      const src =
-        updateCheck.source === 'github'
-          ? t('updateSourceGithub')
-          : updateCheck.source === 'admin'
-            ? t('updateSourceAdmin')
-            : '';
-      const tag = `v${updateCheck.release.versionName}${updateCheck.release.versionCode > 0 ? `-${updateCheck.release.versionCode}` : ''}`;
-      return `${t('latestVersion')}: ${tag}${src ? ` (${src})` : ''}`;
+      return `${t('latestVersion')}: ${updateCheck.release.tagName} (${t('updateSourceGithub')})`;
     }
     if (updateCheck.status === 'up_to_date') return t('upToDate');
     return null;

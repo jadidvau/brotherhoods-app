@@ -5,6 +5,8 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Bell, Home, MessageCircle, User, Wallet } from 'lucide-react';
+import { App as CapApp } from '@capacitor/app';
+import { Capacitor } from '@capacitor/core';
 import { isFirebaseConfigured } from './config/firebase';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { LanguageProvider, useLanguage } from './context/LanguageContext';
@@ -16,7 +18,13 @@ import { FloatingChatBubble } from './components/FloatingChatBubble';
 import { NoticeDetailModal } from './components/NoticeDetailModal';
 import { OfflineBanner } from './components/PWAInstallButton';
 import { UpdateModal } from './components/UpdateModal';
-import { checkForRemoteUpdate, type UpdateCheckResult } from './services/updaterService';
+import { chatHead } from './plugins/chatHead';
+import {
+  checkForRemoteUpdate,
+  dismissRelease,
+  type UpdateCheckResult,
+} from './services/updaterService';
+import { getChatBubbleEnabled } from './utils/chatPreferences';
 import type { AppRoute, NoticeItem, RemoteRelease } from './types';
 
 import { FirebaseSetupScreen } from './pages/FirebaseSetupScreen';
@@ -44,17 +52,10 @@ import {
 } from './pages/CommunityPages';
 
 const SPLASH_SEEN_KEY = 'bh_splash_seen';
-
-interface CapacitorAppPlugin {
-  addListener?: (
-    eventName: 'backButton',
-    listenerFunc: () => void
-  ) => Promise<{ remove: () => Promise<void> | void }> | { remove: () => void };
-  exitApp?: () => Promise<void> | void;
-}
+const AUTO_UPDATE_THROTTLE_MS = 3 * 60 * 1000;
 
 function AppShell() {
-  const { authReady } = useAuth();
+  const { authReady, isActiveMember } = useAuth();
   const { t } = useLanguage();
 
   const [route, setRoute] = useState<AppRoute>(() => {
@@ -73,6 +74,9 @@ function AppShell() {
   const routeRef = useRef<AppRoute>(route);
   const tickerNoticeRef = useRef<NoticeItem | null>(tickerNotice);
   const releaseRef = useRef<RemoteRelease | null>(availableRelease);
+  const isActiveMemberRef = useRef<boolean>(isActiveMember);
+  const latestUnreadRef = useRef<number>(0);
+  const lastAutoCheckMsRef = useRef<number>(0);
 
   useEffect(() => {
     routeRef.current = route;
@@ -85,6 +89,10 @@ function AppShell() {
   useEffect(() => {
     releaseRef.current = availableRelease;
   }, [availableRelease]);
+
+  useEffect(() => {
+    isActiveMemberRef.current = isActiveMember;
+  }, [isActiveMember]);
 
   const navigate = useCallback((r: AppRoute, replaceHistory = false) => {
     setTickerNotice(null);
@@ -126,27 +134,76 @@ function AppShell() {
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
 
-  // Capacitor Android hardware back button handling (zero extra npm deps)
-  useEffect(() => {
-    const cap = (
-      window as unknown as {
-        Capacitor?: { Plugins?: { App?: CapacitorAppPlugin } };
-      }
-    ).Capacitor;
-    const appPlugin = cap?.Plugins?.App;
-    if (!appPlugin?.addListener) return;
+  const runAutoUpdateCheck = useCallback(async (respectThrottle = false) => {
+    if (!isFirebaseConfigured) return;
+    const now = Date.now();
+    if (respectThrottle && now - lastAutoCheckMsRef.current < AUTO_UPDATE_THROTTLE_MS) {
+      return;
+    }
+    lastAutoCheckMsRef.current = now;
+    const res = await checkForRemoteUpdate({ manual: false });
+    setLastUpdateCheck(res);
+    if (res.hasUpdate && res.release && !res.dismissed) {
+      setAvailableRelease(res.release);
+    }
+  }, []);
 
+  const handleOpenTabIntent = useCallback(
+    (tab: string | null) => {
+      if (tab === 'group') {
+        try {
+          sessionStorage.setItem(SPLASH_SEEN_KEY, '1');
+        } catch {
+          // ignore
+        }
+        navigate('chat', true);
+      }
+    },
+    [navigate]
+  );
+
+  // Check cold-launch openTab intent and subscribe for warm-resume intents
+  useEffect(() => {
+    let cleanupListener: (() => void) | undefined;
+    let cancelled = false;
+
+    const init = async () => {
+      const initialTab = await chatHead.consumeOpenTab();
+      if (!cancelled) handleOpenTabIntent(initialTab);
+      const remove = await chatHead.addOpenTabListener((tab) => {
+        handleOpenTabIntent(tab);
+      });
+      if (cancelled) {
+        remove();
+      } else {
+        cleanupListener = remove;
+      }
+    };
+    void init();
+
+    return () => {
+      cancelled = true;
+      cleanupListener?.();
+    };
+  }, [handleOpenTabIntent]);
+
+  // Capacitor Android hardware back button & appStateChange lifecycle
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform()) return;
     let removed = false;
-    let removeFn: (() => void | Promise<void>) | undefined;
+    const removers: Array<() => void | Promise<void>> = [];
 
     const register = async () => {
       try {
-        const handle = await appPlugin.addListener!('backButton', () => {
+        const backHandle = await CapApp.addListener('backButton', () => {
           if (tickerNoticeRef.current) {
             setTickerNotice(null);
             return;
           }
           if (releaseRef.current) {
+            if (!releaseRef.current.forceUpdate) {
+              dismissRelease(releaseRef.current.tagName);
+            }
             setAvailableRelease(null);
             return;
           }
@@ -155,12 +212,35 @@ function AppShell() {
             navigate('home', true);
             return;
           }
-          void appPlugin.exitApp?.();
+          void CapApp.exitApp();
         });
         if (removed) {
-          void handle.remove();
+          void backHandle.remove();
         } else {
-          removeFn = () => handle.remove();
+          removers.push(() => backHandle.remove());
+        }
+
+        const stateHandle = await CapApp.addListener('appStateChange', ({ isActive }) => {
+          if (isActive) {
+            void chatHead.hideChatHead();
+            void chatHead.consumeOpenTab().then((tab) => {
+              if (tab) handleOpenTabIntent(tab);
+            });
+            void runAutoUpdateCheck(true);
+          } else {
+            if (isActiveMemberRef.current && getChatBubbleEnabled()) {
+              void chatHead.canDrawOverlays().then((granted) => {
+                if (granted) {
+                  void chatHead.showChatHead({ unreadCount: latestUnreadRef.current });
+                }
+              });
+            }
+          }
+        });
+        if (removed) {
+          void stateHandle.remove();
+        } else {
+          removers.push(() => stateHandle.remove());
         }
       } catch {
         // ignore if plugin unavailable
@@ -170,27 +250,17 @@ function AppShell() {
 
     return () => {
       removed = true;
-      void removeFn?.();
+      removers.forEach((fn) => void fn());
     };
-  }, [navigate]);
+  }, [navigate, handleOpenTabIntent, runAutoUpdateCheck]);
 
   useEffect(() => {
     if (!isFirebaseConfigured) return;
-    let cancelled = false;
-    const check = async () => {
-      const res = await checkForRemoteUpdate();
-      if (cancelled) return;
-      setLastUpdateCheck(res);
-      if (res.hasUpdate && res.release) {
-        setAvailableRelease(res.release);
-      }
-    };
-    const timer = window.setTimeout(() => void check(), 1800);
+    const timer = window.setTimeout(() => void runAutoUpdateCheck(false), 1800);
     return () => {
-      cancelled = true;
       window.clearTimeout(timer);
     };
-  }, []);
+  }, [runAutoUpdateCheck]);
 
   if (!isFirebaseConfigured) {
     return <FirebaseSetupScreen />;
@@ -309,7 +379,13 @@ function AppShell() {
           onActiveChange={setHasActiveTicker}
         />
 
-        <FloatingChatBubble currentRoute={route} navigate={navigate} />
+        <FloatingChatBubble
+          currentRoute={route}
+          navigate={navigate}
+          onUnreadCountChange={(count) => {
+            latestUnreadRef.current = count;
+          }}
+        />
 
         {!hideBottomNav && (
           <nav
@@ -365,7 +441,12 @@ function AppShell() {
         {availableRelease && (
           <UpdateModal
             release={availableRelease}
-            onDismiss={() => setAvailableRelease(null)}
+            onDismiss={() => {
+              if (!availableRelease.forceUpdate) {
+                dismissRelease(availableRelease.tagName);
+              }
+              setAvailableRelease(null);
+            }}
           />
         )}
       </div>

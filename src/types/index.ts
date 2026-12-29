@@ -428,16 +428,16 @@ export interface NotificationItem {
 }
 
 export interface RemoteRelease {
+  tagName: string;
   versionName: string;
   versionCode: number;
   releaseChannel?: string;
   apkDownloadUrl?: string;
   releaseNotesEn?: string;
   releaseNotesBn?: string;
-  forceUpdate: boolean;
+  forceUpdate?: boolean;
   releasedAt?: unknown;
-  updatedBy?: string;
-  source?: 'github' | 'admin';
+  source?: 'github';
   isDebugBuild?: boolean;
   htmlUrl?: string;
 }

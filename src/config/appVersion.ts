@@ -10,6 +10,7 @@ const injectedCode =
 const pkgVersionCode = Number((pkg as { versionCode?: number }).versionCode);
 
 export const APP_VERSION_NAME: string = injectedVersion || pkg.version;
+export const APP_VERSION: string = APP_VERSION_NAME;
 export const APP_VERSION_CODE: number =
   Number.isFinite(injectedCode) && injectedCode > 0
     ? injectedCode

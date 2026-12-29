@@ -21,6 +21,7 @@ import { DEFAULT_LOGO_URL, OFFICIAL_GROUP_ID } from '../config/appVersion';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import { useToast } from '../context/ToastContext';
+import { chatHead } from '../plugins/chatHead';
 import type { AppRoute, ChatGroup, ChatMessage } from '../types';
 import {
   getChatBubbleAlertsEnabled,
@@ -45,6 +46,7 @@ const EDGE_MARGIN = 12;
 interface FloatingChatBubbleProps {
   currentRoute: AppRoute;
   navigate: (r: AppRoute) => void;
+  onUnreadCountChange?: (count: number) => void;
 }
 
 function toMillis(ts: unknown): number {
@@ -74,7 +76,11 @@ function getPreviewSnippet(msg: ChatMessage, lang: 'en' | 'bn'): string {
   return raw.length > 48 ? `${raw.slice(0, 48)}…` : raw;
 }
 
-export function FloatingChatBubble({ currentRoute, navigate }: FloatingChatBubbleProps) {
+export function FloatingChatBubble({
+  currentRoute,
+  navigate,
+  onUnreadCountChange,
+}: FloatingChatBubbleProps) {
   const { firebaseUser, profile, isActiveMember, isAdmin, orgSettings } = useAuth();
   const { lang, t } = useLanguage();
   const { showToast } = useToast();
@@ -115,6 +121,12 @@ export function FloatingChatBubble({ currentRoute, navigate }: FloatingChatBubbl
       setAlertsEnabled(getChatBubbleAlertsEnabled());
     });
   }, []);
+
+  useEffect(() => {
+    const safeCount = isActiveMember ? unreadCount : 0;
+    onUnreadCountChange?.(safeCount);
+    void chatHead.updateBadge({ unreadCount: safeCount });
+  }, [unreadCount, isActiveMember, onUnreadCountChange]);
 
   // Load real Firestore groups for verified/active members only
   useEffect(() => {

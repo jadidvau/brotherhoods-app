@@ -130,15 +130,18 @@ jobs:
           fi
           npx cap sync android
 
-      - name: Configure native ApkInstaller plugin, permissions & FileProvider
+      - name: Configure native plugins, permissions, Chat Head service & FileProvider
         run: |
           JAVA_DIR="android/app/src/main/java/com/brotherhoods/app"
           mkdir -p "$JAVA_DIR"
           cp android-overrides/ApkInstallerPlugin.java "$JAVA_DIR/ApkInstallerPlugin.java"
+          cp android-overrides/ChatHeadService.java "$JAVA_DIR/ChatHeadService.java"
+          cp android-overrides/ChatHeadPlugin.java "$JAVA_DIR/ChatHeadPlugin.java"
 
           cat <<'EOF' > "$JAVA_DIR/MainActivity.java"
           package com.brotherhoods.app;
 
+          import android.content.Intent;
           import android.graphics.Color;
           import android.os.Bundle;
           import android.view.View;
@@ -153,7 +156,9 @@ jobs:
               @Override
               public void onCreate(Bundle savedInstanceState) {
                   registerPlugin(ApkInstallerPlugin.class);
+                  registerPlugin(ChatHeadPlugin.class);
                   super.onCreate(savedInstanceState);
+                  ChatHeadPlugin.handleOpenTabIntent(getIntent());
 
                   Window window = getWindow();
                   int emerald = Color.parseColor("#064E3B");
@@ -177,6 +182,13 @@ jobs:
                           return WindowInsetsCompat.CONSUMED;
                       });
                   }
+              }
+
+              @Override
+              protected void onNewIntent(Intent intent) {
+                  super.onNewIntent(intent);
+                  setIntent(intent);
+                  ChatHeadPlugin.handleOpenTabIntent(intent);
               }
           }
           EOF
@@ -217,6 +229,8 @@ jobs:
             "android.permission.REQUEST_INSTALL_PACKAGES" \
             "android.permission.POST_NOTIFICATIONS" \
             "android.permission.SYSTEM_ALERT_WINDOW" \
+            "android.permission.FOREGROUND_SERVICE" \
+            "android.permission.FOREGROUND_SERVICE_SPECIAL_USE" \
             "android.permission.RECORD_AUDIO" \
             "android.permission.CAMERA" \
             "android.permission.ACCESS_FINE_LOCATION" \
@@ -225,6 +239,30 @@ jobs:
               sed -i "s|<application|    <uses-permission android:name=\"${PERM}\" />\n\n    <application|" "$MANIFEST"
             fi
           done
+
+          python3 - <<'PYEOF'
+          from pathlib import Path
+          manifest_path = Path("android/app/src/main/AndroidManifest.xml")
+          content = manifest_path.read_text(encoding="utf-8")
+
+          if "ChatHeadService" not in content:
+              service_block = (
+                  "\n        <service\n"
+                  "            android:name=\".ChatHeadService\"\n"
+                  "            android:exported=\"false\"\n"
+                  "            android:foregroundServiceType=\"specialUse\">\n"
+                  "            <property\n"
+                  "                android:name=\"android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE\"\n"
+                  "                android:value=\"Floating chat head overlay for active Brotherhood'S members\" />\n"
+                  "        </service>\n    "
+              )
+              if "</application>" not in content:
+                  raise RuntimeError("Could not locate </application> in AndroidManifest.xml")
+              content = content.replace("</application>", f"{service_block}</application>", 1)
+
+          manifest_path.write_text(content, encoding="utf-8")
+          print("Patched AndroidManifest.xml with ChatHeadService successfully.")
+          PYEOF
 
           mkdir -p android/app/src/main/res/xml
           cat <<'EOF' > android/app/src/main/res/xml/file_paths.xml

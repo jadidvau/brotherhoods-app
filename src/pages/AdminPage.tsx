@@ -4,7 +4,6 @@ import {
   Calendar,
   CheckCircle2,
   CreditCard,
-  DownloadCloud,
   Edit3,
   FileCheck2,
   Lock,
@@ -34,7 +33,6 @@ import {
   where,
 } from 'firebase/firestore';
 import { db } from '../config/firebase';
-import { APP_VERSION_CODE, APP_VERSION_NAME } from '../config/appVersion';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import { useToast } from '../context/ToastContext';
@@ -70,7 +68,7 @@ import {
 } from '../utils/format';
 import { formatFriendlyError } from '../utils/firestoreErrors';
 
-type AdminTab = 'overview' | 'schedule' | 'members' | 'payments' | 'settings' | 'content' | 'release';
+type AdminTab = 'overview' | 'schedule' | 'members' | 'payments' | 'settings' | 'content';
 
 function toDatetimeLocalValue(iso?: string | null): string {
   if (!iso) return '';
@@ -189,14 +187,6 @@ export function AdminPage({ navigate }: { navigate: (r: AppRoute) => void }) {
   const [dirName, setDirName] = useState('');
   const [dirRole, setDirRole] = useState('');
   const [dirPhone, setDirPhone] = useState('');
-
-  // Release manager
-  const [relVersionName, setRelVersionName] = useState(APP_VERSION_NAME);
-  const [relVersionCode, setRelVersionCode] = useState(String(APP_VERSION_CODE + 1));
-  const [relApkUrl, setRelApkUrl] = useState('');
-  const [relNotesEn, setRelNotesEn] = useState('');
-  const [relNotesBn, setRelNotesBn] = useState('');
-  const [relForce, setRelForce] = useState(false);
 
   const [saving, setSaving] = useState(false);
 
@@ -908,30 +898,6 @@ export function AdminPage({ navigate }: { navigate: (r: AppRoute) => void }) {
     });
   };
 
-  const publishRelease = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!db) return;
-    setSaving(true);
-    try {
-      await setDoc(doc(db, 'app_config', 'latest_release'), {
-        versionName: relVersionName.trim(),
-        versionCode: Number(relVersionCode),
-        releaseChannel: 'stable',
-        apkDownloadUrl: relApkUrl.trim(),
-        releaseNotesEn: relNotesEn.trim(),
-        releaseNotesBn: relNotesBn.trim() || relNotesEn.trim(),
-        forceUpdate: relForce,
-        releasedAt: serverTimestamp(),
-        updatedBy: firebaseUser.uid,
-      });
-      showToast(`Release v${relVersionName} published!`, 'success');
-    } catch (err) {
-      showToast(formatFriendlyError(err, lang), 'error');
-    } finally {
-      setSaving(false);
-    }
-  };
-
   const tabs: { id: AdminTab; label: string }[] = [
     { id: 'overview', label: 'KPI' },
     { id: 'schedule', label: t('feeRules') },
@@ -939,7 +905,6 @@ export function AdminPage({ navigate }: { navigate: (r: AppRoute) => void }) {
     { id: 'payments', label: `TrxID (${pendingPayments.length})` },
     { id: 'content', label: lang === 'bn' ? 'নোটিশ/কনটেন্ট' : 'Content' },
     { id: 'settings', label: t('orgSettings') },
-    { id: 'release', label: 'APK' },
   ];
 
   const publishedMonthsCount = Object.values(schedule?.months || {}).filter(
@@ -1783,28 +1748,6 @@ export function AdminPage({ navigate }: { navigate: (r: AppRoute) => void }) {
             )}
           </form>
         </div>
-      )}
-
-      {/* RELEASE */}
-      {tab === 'release' && (
-        <form onSubmit={publishRelease} className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 space-y-3">
-          <h2 className="text-sm font-bold flex items-center gap-2"><DownloadCloud className="w-4 h-4 text-emerald-700" />{t('releaseManager')}</h2>
-          <p className="text-xs text-slate-500">Installed web/APK version: v{APP_VERSION_NAME} (code {APP_VERSION_CODE})</p>
-          <div className="grid grid-cols-2 gap-2">
-            <input required value={relVersionName} onChange={(e) => setRelVersionName(e.target.value)} placeholder={t('versionName')} className="min-h-[42px] px-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm" />
-            <input required type="number" value={relVersionCode} onChange={(e) => setRelVersionCode(e.target.value)} placeholder={t('versionCode')} className="min-h-[42px] px-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm" />
-          </div>
-          <input value={relApkUrl} onChange={(e) => setRelApkUrl(e.target.value)} placeholder="https://github.com/.../brotherhoods-v1.1.0-2-release.apk" className="w-full min-h-[42px] px-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm" />
-          <textarea value={relNotesEn} onChange={(e) => setRelNotesEn(e.target.value)} placeholder={t('releaseNotesEn')} rows={2} className="w-full p-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm" />
-          <textarea value={relNotesBn} onChange={(e) => setRelNotesBn(e.target.value)} placeholder={t('releaseNotesBn')} rows={2} className="w-full p-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm" />
-          <label className="flex items-center gap-2 text-xs">
-            <input type="checkbox" checked={relForce} onChange={(e) => setRelForce(e.target.checked)} className="accent-emerald-700 w-4 h-4" />
-            {t('forceUpdate')}
-          </label>
-          <button type="submit" disabled={saving} className="w-full min-h-[44px] rounded-xl bg-emerald-800 text-white text-sm font-semibold disabled:opacity-50">
-            {t('publishRelease')}
-          </button>
-        </form>
       )}
 
       {/* Approve Member Modal */}

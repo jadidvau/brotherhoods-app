@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { AlertTriangle, DownloadCloud, ShieldAlert, Sparkles, X } from 'lucide-react';
 import { APP_VERSION_CODE, APP_VERSION_NAME } from '../config/appVersion';
 import { useLanguage } from '../context/LanguageContext';
-import { downloadAndTriggerUpdate } from '../services/updaterService';
+import { dismissRelease, downloadAndTriggerUpdate } from '../services/updaterService';
 import type { RemoteRelease } from '../types';
 
 interface UpdateModalProps {
@@ -23,6 +23,13 @@ export function UpdateModal({ release, onDismiss }: UpdateModalProps) {
   const [totalBytes, setTotalBytes] = useState<number | undefined>();
   const [statusText, setStatusText] = useState('');
   const [noticeType, setNoticeType] = useState<'none' | 'permission' | 'error'>('none');
+
+  const handleDismiss = () => {
+    if (!release.forceUpdate) {
+      dismissRelease(release.tagName);
+    }
+    onDismiss();
+  };
 
   const handleUpdate = async () => {
     setNoticeType('none');
@@ -87,7 +94,7 @@ export function UpdateModal({ release, onDismiss }: UpdateModalProps) {
         <div className="bg-emerald-royal-gradient px-6 py-5 text-white relative shrink-0">
           {!release.forceUpdate && !downloading && (
             <button
-              onClick={onDismiss}
+              onClick={handleDismiss}
               aria-label={t('close')}
               className="absolute top-4 right-4 w-9 h-9 rounded-xl bg-white/10 hover:bg-white/20 flex items-center justify-center transition-colors"
             >
@@ -99,7 +106,7 @@ export function UpdateModal({ release, onDismiss }: UpdateModalProps) {
           </div>
           <h2 className="text-lg font-semibold">{t('updateAvailable')}</h2>
           <p className="mt-1 text-xs text-emerald-100 tabular-nums">
-            {t('currentVersion')}: v{APP_VERSION_NAME} ({APP_VERSION_CODE}) → {t('latestVersion')}: v{release.versionName} ({release.versionCode})
+            {t('currentVersion')}: v{APP_VERSION_NAME}-{APP_VERSION_CODE} → {t('latestVersion')}: {release.tagName}
           </p>
         </div>
 
@@ -109,13 +116,11 @@ export function UpdateModal({ release, onDismiss }: UpdateModalProps) {
               <div className="flex items-center justify-between gap-2 text-xs font-semibold text-emerald-800 dark:text-emerald-300 mb-1.5">
                 <span className="inline-flex items-center gap-1.5">
                   <Sparkles className="w-3.5 h-3.5" />
-                  <span>v{release.versionName}</span>
+                  <span>{release.tagName}</span>
                 </span>
-                {release.source === 'github' && (
-                  <span className="text-[10px] font-medium text-slate-500 dark:text-slate-400">
-                    GitHub Release
-                  </span>
-                )}
+                <span className="text-[10px] font-medium text-slate-500 dark:text-slate-400">
+                  GitHub Release
+                </span>
               </div>
               <p className="text-xs text-slate-600 dark:text-slate-300 whitespace-pre-line leading-relaxed break-words">
                 {notes}
@@ -181,7 +186,7 @@ export function UpdateModal({ release, onDismiss }: UpdateModalProps) {
             </button>
             {!release.forceUpdate && !downloading && (
               <button
-                onClick={onDismiss}
+                onClick={handleDismiss}
                 className="w-full min-h-[44px] rounded-xl text-slate-600 dark:text-slate-400 text-sm font-medium hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
               >
                 {t('later')}

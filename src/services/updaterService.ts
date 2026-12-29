@@ -1,13 +1,12 @@
 import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core';
 import { Directory, Filesystem } from '@capacitor/filesystem';
-import { doc, getDoc } from 'firebase/firestore';
-import { db } from '../config/firebase';
 import { APP_VERSION_CODE, APP_VERSION_NAME } from '../config/appVersion';
 import type { RemoteRelease } from '../types';
 import { isValidSafeUrl } from '../utils/format';
 
 const GITHUB_LATEST_RELEASE_URL =
   'https://api.github.com/repos/jadidvau/brotherhoods-app/releases/latest';
+const DISMISSED_TAG_KEY = 'bh_dismissed_release_tag';
 
 interface ApkInstallerProgressEvent {
   percent: number;
@@ -62,7 +61,8 @@ export interface UpdateCheckResult {
   status: 'update_available' | 'up_to_date' | 'error';
   hasUpdate: boolean;
   release: RemoteRelease | null;
-  source?: 'github' | 'admin';
+  dismissed?: boolean;
+  source?: 'github';
   latestLabel?: string;
   error?: string;
 }
@@ -92,19 +92,18 @@ function toSafeNonNegInt(raw: string | number | undefined): number {
 }
 
 /**
- * Safely parses release tags such as:
+ * Robustly parses version strings / release tags like:
  * - "v1.4.1-9" -> { major: 1, minor: 4, patch: 1, buildCode: 9, versionName: "1.4.1", versionCode: 9 }
- * - "v1.4.0-8" -> { major: 1, minor: 4, patch: 0, buildCode: 8, versionName: "1.4.0", versionCode: 8 }
- * - "v1.4.0"   -> { major: 1, minor: 4, patch: 0, buildCode: 0, versionName: "1.4.0", versionCode: 0 }
- * - "1.4.1"    -> { major: 1, minor: 4, patch: 1, buildCode: 0, versionName: "1.4.1", versionCode: 0 }
- * Never parses "0-8" as a number or produces NaN.
+ * - "1.4.1-9"  -> { major: 1, minor: 4, patch: 1, buildCode: 9, versionName: "1.4.1", versionCode: 9 }
+ * - "v1.4.1"   -> { major: 1, minor: 4, patch: 1, buildCode: 0, versionName: "1.4.1", versionCode: 0 }
+ * Strips leading "v", splits optional "-<buildCode>" as a separate integer. Zero NaN comparisons.
  */
-export function parseReleaseTag(
-  tag: string | undefined,
+export function parseVersion(
+  raw: string | undefined,
   explicitBuildCode?: number
 ): ParsedVersion | null {
-  if (!tag || typeof tag !== 'string') return null;
-  const rawTag = tag.trim();
+  if (!raw || typeof raw !== 'string') return null;
+  const rawTag = raw.trim();
   if (!rawTag) return null;
 
   const stripped = rawTag.replace(/^v+/i, '').trim();
@@ -113,7 +112,6 @@ export function parseReleaseTag(
   let versionPart = stripped;
   let buildCode = toSafeNonNegInt(explicitBuildCode);
 
-  // Split off trailing "-<digits>" build code (e.g. "1.4.0-8" -> "1.4.0" and 8)
   const buildMatch = stripped.match(/^(.*?)-(\d+)$/);
   if (buildMatch && buildMatch[1].trim()) {
     versionPart = buildMatch[1].trim();
@@ -121,7 +119,6 @@ export function parseReleaseTag(
     if (parsedBuild > 0) buildCode = parsedBuild;
   }
 
-  // Strip any remaining prerelease/metadata suffix after semver core (e.g. "1.4.1-beta.1")
   const semverCore = versionPart.split('-')[0].split('+')[0].trim();
   const segments = semverCore.split('.');
   if (segments.length === 0 || !/^\d+$/.test(segments[0])) {
@@ -131,12 +128,7 @@ export function parseReleaseTag(
   const major = toSafeNonNegInt(segments[0]);
   const minor = toSafeNonNegInt(segments[1]);
   const patch = toSafeNonNegInt(segments[2]);
-  const versionName =
-    segments.length >= 3
-      ? `${major}.${minor}.${patch}`
-      : segments.length === 2
-        ? `${major}.${minor}.0`
-        : `${major}.0.0`;
+  const versionName = `${major}.${minor}.${patch}`;
 
   return {
     major,
@@ -149,8 +141,10 @@ export function parseReleaseTag(
   };
 }
 
+export const parseReleaseTag = parseVersion;
+
 /**
- * Compares two versions strictly numerically: major -> minor -> patch -> buildCode.
+ * Strictly numeric comparison: major -> minor -> patch -> buildCode.
  * Returns > 0 if a > b, < 0 if a < b, 0 if equal.
  */
 export function compareVersions(a: ParsedVersion, b: ParsedVersion): number {
@@ -160,54 +154,42 @@ export function compareVersions(a: ParsedVersion, b: ParsedVersion): number {
   return a.buildCode - b.buildCode;
 }
 
-function toParsedFromRelease(release: RemoteRelease): ParsedVersion {
-  const fromName = parseReleaseTag(release.versionName, release.versionCode);
-  if (fromName) {
-    return {
-      ...fromName,
-      buildCode: Math.max(fromName.buildCode, toSafeNonNegInt(release.versionCode)),
-      versionCode: Math.max(fromName.versionCode, toSafeNonNegInt(release.versionCode)),
-    };
+export function getDismissedReleaseTag(): string | null {
+  try {
+    return localStorage.getItem(DISMISSED_TAG_KEY);
+  } catch {
+    return null;
   }
-  return {
-    major: 0,
-    minor: 0,
-    patch: 0,
-    buildCode: toSafeNonNegInt(release.versionCode),
-    versionName: String(release.versionName || '0.0.0'),
-    versionCode: toSafeNonNegInt(release.versionCode),
-    rawTag: String(release.versionName || ''),
-  };
 }
 
-function formatReleaseTagLabel(release: RemoteRelease): string {
-  const base = release.versionName.startsWith('v')
-    ? release.versionName
-    : `v${release.versionName}`;
-  const codePart = release.versionCode > 0 ? `-${release.versionCode}` : '';
-  const sourcePart =
-    release.source === 'github'
-      ? 'GitHub'
-      : release.source === 'admin'
-        ? 'Admin'
-        : '';
-  return sourcePart ? `${base}${codePart} (${sourcePart})` : `${base}${codePart}`;
+export function isReleaseDismissed(tagName: string | undefined): boolean {
+  if (!tagName) return false;
+  return getDismissedReleaseTag() === tagName;
+}
+
+export function dismissRelease(tagName: string | undefined): void {
+  if (!tagName) return;
+  try {
+    localStorage.setItem(DISMISSED_TAG_KEY, tagName);
+  } catch {
+    // ignore storage errors
+  }
 }
 
 function cleanReleaseBody(body: string | undefined): string {
   if (!body) return '';
-  return body
-    .replace(/\r\n/g, '\n')
-    .trim()
-    .slice(0, 2000);
+  return body.replace(/\r\n/g, '\n').trim().slice(0, 2500);
+}
+
+function formatLatestLabel(release: RemoteRelease): string {
+  return `${release.tagName} (GitHub)`;
 }
 
 async function fetchLatestFromGitHub(): Promise<RemoteRelease | null> {
   const controller = new AbortController();
-  const timeout = window.setTimeout(() => controller.abort(), 8000);
+  const timeout = window.setTimeout(() => controller.abort(), 9000);
   try {
-    const url = `${GITHUB_LATEST_RELEASE_URL}?t=${Date.now()}`;
-    const res = await fetch(url, {
+    const res = await fetch(`${GITHUB_LATEST_RELEASE_URL}?t=${Date.now()}`, {
       method: 'GET',
       headers: { Accept: 'application/vnd.github+json' },
       signal: controller.signal,
@@ -219,9 +201,9 @@ async function fetchLatestFromGitHub(): Promise<RemoteRelease | null> {
     const data = (await res.json()) as GitHubReleaseResponse;
     if (data.draft) return null;
 
-    const parsed = parseReleaseTag(data.tag_name);
+    const parsed = parseVersion(data.tag_name);
     if (!parsed) {
-      throw new Error(`Unparseable GitHub tag: ${String(data.tag_name || '')}`);
+      throw new Error(`Invalid release tag: ${String(data.tag_name || '')}`);
     }
 
     const apkAssets = (data.assets || []).filter(
@@ -230,23 +212,28 @@ async function fetchLatestFromGitHub(): Promise<RemoteRelease | null> {
     const preferredAsset =
       apkAssets.find((a) => !(a.name || '').toLowerCase().includes('debug')) || apkAssets[0];
 
-    const apkDownloadUrl = preferredAsset?.browser_download_url;
-    if (apkDownloadUrl && !isValidSafeUrl(apkDownloadUrl)) {
-      throw new Error('Invalid APK download URL');
-    }
+    const rawDownloadUrl = preferredAsset?.browser_download_url || data.html_url || '';
+    const apkDownloadUrl = isValidSafeUrl(rawDownloadUrl) ? rawDownloadUrl : undefined;
 
     const body = cleanReleaseBody(data.body);
     const isDebugBuild =
       Boolean(preferredAsset?.name?.toLowerCase().includes('debug')) ||
       /`debug`|debug-signed|unsigned\/random debug key/i.test(body);
 
+    const tagName =
+      (data.tag_name || '').trim() ||
+      `v${parsed.versionName}${parsed.buildCode > 0 ? `-${parsed.buildCode}` : ''}`;
+
     return {
+      tagName,
       versionName: parsed.versionName,
       versionCode: parsed.buildCode,
       releaseChannel: data.prerelease ? 'beta' : 'stable',
       apkDownloadUrl,
-      releaseNotesEn: body || `Version ${parsed.versionName}${parsed.buildCode ? ` (${parsed.buildCode})` : ''}`,
-      releaseNotesBn: body || `ভার্সন ${parsed.versionName}${parsed.buildCode ? ` (${parsed.buildCode})` : ''}`,
+      releaseNotesEn:
+        body || `Version ${parsed.versionName}${parsed.buildCode ? ` (${parsed.buildCode})` : ''}`,
+      releaseNotesBn:
+        body || `ভার্সন ${parsed.versionName}${parsed.buildCode ? ` (${parsed.buildCode})` : ''}`,
       forceUpdate: false,
       releasedAt: data.published_at,
       source: 'github',
@@ -258,106 +245,63 @@ async function fetchLatestFromGitHub(): Promise<RemoteRelease | null> {
   }
 }
 
-async function fetchLatestFromFirestore(): Promise<RemoteRelease | null> {
-  if (!db) {
-    throw new Error('Firestore not configured');
-  }
-  const snap = await getDoc(doc(db, 'app_config', 'latest_release'));
-  if (!snap.exists()) return null;
-  const data = snap.data() as RemoteRelease;
-  const parsed = parseReleaseTag(data.versionName, data.versionCode);
-  if (!parsed) {
-    throw new Error('Invalid Firestore release version');
-  }
-  return {
-    ...data,
-    versionName: parsed.versionName,
-    versionCode: Math.max(parsed.buildCode, toSafeNonNegInt(data.versionCode)),
-    source: 'admin',
-  };
-}
+/**
+ * Checks GitHub Releases directly (100% zero-touch, zero Firestore dependency).
+ * `manual: true` always bypasses tag-based dismissal.
+ */
+export async function checkForRemoteUpdate(options?: {
+  manual?: boolean;
+}): Promise<UpdateCheckResult> {
+  const manual = Boolean(options?.manual);
+  try {
+    const release = await fetchLatestFromGitHub();
+    if (!release) {
+      return {
+        status: 'up_to_date',
+        hasUpdate: false,
+        release: null,
+      };
+    }
 
-export async function checkForRemoteUpdate(): Promise<UpdateCheckResult> {
-  const [githubSettled, adminSettled] = await Promise.allSettled([
-    fetchLatestFromGitHub(),
-    fetchLatestFromFirestore(),
-  ]);
+    const installedParsed = parseVersion(APP_VERSION_NAME, APP_VERSION_CODE) ?? {
+      major: 0,
+      minor: 0,
+      patch: 0,
+      buildCode: APP_VERSION_CODE,
+      versionName: APP_VERSION_NAME,
+      versionCode: APP_VERSION_CODE,
+      rawTag: `v${APP_VERSION_NAME}-${APP_VERSION_CODE}`,
+    };
 
-  const githubOk = githubSettled.status === 'fulfilled';
-  const adminOk = adminSettled.status === 'fulfilled';
+    const remoteParsed = parseVersion(release.tagName, release.versionCode) ?? {
+      major: 0,
+      minor: 0,
+      patch: 0,
+      buildCode: release.versionCode,
+      versionName: release.versionName,
+      versionCode: release.versionCode,
+      rawTag: release.tagName,
+    };
 
-  if (!githubOk && !adminOk) {
+    const isNewer = compareVersions(remoteParsed, installedParsed) > 0;
+    const dismissed = !manual && isNewer && isReleaseDismissed(release.tagName);
+
+    return {
+      status: isNewer ? 'update_available' : 'up_to_date',
+      hasUpdate: isNewer,
+      release,
+      dismissed,
+      source: 'github',
+      latestLabel: formatLatestLabel(release),
+    };
+  } catch {
     return {
       status: 'error',
       hasUpdate: false,
       release: null,
-      error: 'Could not check for updates',
+      error: 'Could not check for updates right now.',
     };
   }
-
-  const githubRelease = githubOk ? githubSettled.value : null;
-  const adminRelease = adminOk ? adminSettled.value : null;
-
-  const installedParsed = parseReleaseTag(APP_VERSION_NAME, APP_VERSION_CODE) ?? {
-    major: 0,
-    minor: 0,
-    patch: 0,
-    buildCode: APP_VERSION_CODE,
-    versionName: APP_VERSION_NAME,
-    versionCode: APP_VERSION_CODE,
-    rawTag: `v${APP_VERSION_NAME}-${APP_VERSION_CODE}`,
-  };
-
-  let winner: RemoteRelease | null = null;
-
-  if (githubRelease && adminRelease) {
-    const ghParsed = toParsedFromRelease(githubRelease);
-    const adParsed = toParsedFromRelease(adminRelease);
-    const diff = compareVersions(adParsed, ghParsed);
-
-    if (diff >= 0) {
-      // Admin release is equal or strictly newer than GitHub
-      winner = {
-        ...githubRelease,
-        ...adminRelease,
-        apkDownloadUrl: adminRelease.apkDownloadUrl || githubRelease.apkDownloadUrl,
-        releaseNotesEn: adminRelease.releaseNotesEn || githubRelease.releaseNotesEn,
-        releaseNotesBn: adminRelease.releaseNotesBn || githubRelease.releaseNotesBn,
-        forceUpdate: Boolean(adminRelease.forceUpdate),
-        source: diff === 0 ? adminRelease.source || 'admin' : 'admin',
-      };
-    } else {
-      // GitHub has a strictly higher version/buildCode — never let older Firestore hide it
-      const honorForce =
-        Boolean(adminRelease.forceUpdate) && compareVersions(adParsed, installedParsed) > 0;
-      winner = {
-        ...githubRelease,
-        forceUpdate: honorForce,
-        source: 'github',
-      };
-    }
-  } else {
-    winner = adminRelease || githubRelease;
-  }
-
-  if (!winner) {
-    // At least one source succeeded, and no release document exists yet
-    return {
-      status: 'up_to_date',
-      hasUpdate: false,
-      release: null,
-    };
-  }
-
-  const winnerParsed = toParsedFromRelease(winner);
-  const hasUpdate = compareVersions(winnerParsed, installedParsed) > 0;
-  return {
-    status: hasUpdate ? 'update_available' : 'up_to_date',
-    hasUpdate,
-    release: winner,
-    source: winner.source,
-    latestLabel: formatReleaseTagLabel(winner),
-  };
 }
 
 function getSafeApkFileName(apkUrl: string, versionName?: string): string {
@@ -370,12 +314,25 @@ function getSafeApkFileName(apkUrl: string, versionName?: string): string {
   return `brotherhoods-v${safeVer}.apk`;
 }
 
+function isDirectApkUrl(url: string): boolean {
+  return url.split('?')[0].toLowerCase().endsWith('.apk');
+}
+
+function openExternalUrl(url: string): void {
+  const a = document.createElement('a');
+  a.href = url;
+  a.target = '_blank';
+  a.rel = 'noopener noreferrer';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+}
+
 async function downloadAndInstallNative(
   apkUrl: string,
   fileName: string,
   onProgress: (info: UpdateProgress) => void
 ): Promise<UpdateInstallOutcome> {
-  // Primary native path: custom ApkInstallerPlugin streams straight to disk (follows redirects, zero CORS, zero OOM)
   if (Capacitor.isPluginAvailable('ApkInstaller')) {
     let listener: PluginListenerHandle | undefined;
     try {
@@ -390,7 +347,7 @@ async function downloadAndInstallNative(
       onProgress({ percent: 100 });
       return res.status === 'permission_required' ? 'permission_required' : 'installer';
     } catch {
-      // Fall through to @capacitor/filesystem + ApkInstaller.installApk fallback
+      // Fall through to @capacitor/filesystem + ApkInstaller.installApk
     } finally {
       if (listener) {
         try {
@@ -401,7 +358,6 @@ async function downloadAndInstallNative(
       }
     }
 
-    // Secondary native path: @capacitor/filesystem downloadFile + installApk
     let fsListener: PluginListenerHandle | undefined;
     try {
       fsListener = await Filesystem.addListener('progress', (ev) => {
@@ -425,7 +381,7 @@ async function downloadAndInstallNative(
       const res = await ApkInstaller.installApk({ filePath: dl.path });
       return res.status === 'permission_required' ? 'permission_required' : 'installer';
     } catch {
-      // Fall through to external browser download
+      // Fall through to browser download
     } finally {
       if (fsListener) {
         try {
@@ -437,14 +393,7 @@ async function downloadAndInstallNative(
     }
   }
 
-  // Fallback inside Android WebView when plugin unavailable: open download in system browser
-  const a = document.createElement('a');
-  a.href = apkUrl;
-  a.target = '_blank';
-  a.rel = 'noopener noreferrer';
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
+  openExternalUrl(apkUrl);
   onProgress({ percent: 100 });
   return 'browser';
 }
@@ -460,14 +409,19 @@ export async function downloadAndTriggerUpdate(
     return 'reload';
   }
 
+  // Fallback to GitHub Release HTML page when no direct .apk asset is attached
+  if (!isDirectApkUrl(apkUrl)) {
+    openExternalUrl(apkUrl);
+    onProgress({ percent: 100 });
+    return 'browser';
+  }
+
   const fileName = getSafeApkFileName(apkUrl, versionName);
 
-  // Native Android APK: true in-app download + overwrite install via FileProvider
   if (Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android') {
     return downloadAndInstallNative(apkUrl, fileName, onProgress);
   }
 
-  // Web / browser path: stream progress if CORS allows, otherwise open direct download link cleanly
   try {
     const response = await fetch(apkUrl);
     if (!response.ok || !response.body) {
@@ -513,14 +467,8 @@ export async function downloadAndTriggerUpdate(
     window.setTimeout(() => URL.revokeObjectURL(blobUrl), 10000);
     return 'installer';
   } catch {
+    openExternalUrl(apkUrl);
     onProgress({ percent: 100 });
-    const a = document.createElement('a');
-    a.href = apkUrl;
-    a.target = '_blank';
-    a.rel = 'noopener noreferrer';
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
     return 'browser';
   }
 }
