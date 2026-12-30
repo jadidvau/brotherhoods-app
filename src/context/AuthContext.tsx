@@ -35,6 +35,7 @@ import type {
 import { isAdminRole, mobileToAuthEmail, normalizeMobile } from '../utils/format';
 import { LANG_STORAGE_KEY, useLanguage } from './LanguageContext';
 import { THEME_STORAGE_KEY, useTheme } from './ThemeContext';
+import { logoutOneSignalUser } from '../services/oneSignalService';
 
 interface RegisterPayload {
   fullName: string;
@@ -414,6 +415,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const logout = async () => {
     if (!auth) return;
+    try {
+      void logoutOneSignalUser();
+    } catch {
+      // ignore
+    }
     if (db && firebaseUser?.uid) {
       try {
         await updateDoc(doc(db, 'presence', firebaseUser.uid), {

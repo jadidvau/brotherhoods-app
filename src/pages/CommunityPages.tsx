@@ -47,6 +47,7 @@ import { MembersOnlyGate } from '../components/MembersOnlyGate';
 import { NoticeDetailModal, getNoticeCategoryBadge } from '../components/NoticeDetailModal';
 import { CardSkeleton } from '../components/Skeletons';
 import { downloadReceiptPdf } from '../services/pdfService';
+import { sendPushNotification } from '../services/pushService';
 import { formatFriendlyError } from '../utils/firestoreErrors';
 import { getNoticeBody, getNoticeTitle } from '../utils/noticeUtils';
 import type {
@@ -287,6 +288,12 @@ export function EventsPage({
         createdBy: firebaseUser.uid,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
+      });
+      sendPushNotification({
+        title: 'New Event / Meeting',
+        body: [titleEn.trim(), date.trim(), time.trim(), location.trim()].filter(Boolean).join(' · ').slice(0, 140),
+        targetAll: true,
+        urlTab: 'events',
       });
       showToast(lang === 'bn' ? 'ইভেন্ট যুক্ত হয়েছে।' : 'Event added.', 'success');
       setTab(status);

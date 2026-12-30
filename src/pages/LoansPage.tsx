@@ -29,6 +29,7 @@ import { useToast } from '../context/ToastContext';
 import { EmptyState } from '../components/EmptyState';
 import { MembersOnlyGate } from '../components/MembersOnlyGate';
 import { CardSkeleton } from '../components/Skeletons';
+import { sendPushNotification } from '../services/pushService';
 import type {
   AppRoute,
   LoanInstallment,
@@ -255,6 +256,12 @@ export function LoansPage({ navigate }: { navigate: (r: AppRoute) => void }) {
         paidInstallments: 0,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
+      });
+      sendPushNotification({
+        title: 'New Loan Request',
+        body: `${profile.fullName} requested ৳${cleanAmt} (${durationMonths}m)`,
+        targetAdmins: true,
+        urlTab: 'admin',
       });
       showToast(
         lang === 'bn'

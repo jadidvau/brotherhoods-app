@@ -26,6 +26,11 @@ import {
   showPhoneAlert,
 } from './services/localNotificationService';
 import {
+  bindOneSignalUser,
+  initOneSignal,
+  requestOneSignalPermission,
+} from './services/oneSignalService';
+import {
   checkForRemoteUpdate,
   dismissRelease,
   type UpdateCheckResult,
@@ -63,7 +68,7 @@ const SPLASH_SEEN_KEY = 'bh_splash_seen';
 const AUTO_UPDATE_DEDUPE_MS = 1500;
 
 function AppShell() {
-  const { firebaseUser, authReady, isActiveMember, isAdmin } = useAuth();
+  const { firebaseUser, profile, authReady, isActiveMember, isAdmin } = useAuth();
   const canViewMemberContent = Boolean(firebaseUser && isActiveMember);
   const { lang, t } = useLanguage();
 
@@ -298,6 +303,37 @@ function AppShell() {
       window.clearTimeout(timer);
     };
   }, [runAutoUpdateCheck]);
+
+  // Initialize OneSignal push SDK (Android native + Web/iOS PWA) without blocking startup
+  useEffect(() => {
+    void initOneSignal((target) => {
+      navigate(target, true);
+    });
+  }, [navigate]);
+
+  // Bind verified member identity & tags in OneSignal for targeted @mention & admin push
+  useEffect(() => {
+    if (!firebaseUser?.uid || !isActiveMember) return;
+    const role = isAdmin ? 'admin' : profile?.role || 'member';
+    const memberId = profile?.memberId || '';
+    void bindOneSignalUser({
+      uid: firebaseUser.uid,
+      role,
+      memberId,
+    });
+
+    if (Capacitor.isNativePlatform()) {
+      const promptKey = `bh_os_prompted_${firebaseUser.uid}`;
+      try {
+        if (localStorage.getItem(promptKey) !== '1') {
+          localStorage.setItem(promptKey, '1');
+          void requestOneSignalPermission(false);
+        }
+      } catch {
+        // ignore storage errors
+      }
+    }
+  }, [firebaseUser?.uid, isActiveMember, isAdmin, profile?.role, profile?.memberId]);
 
   // Register Android notification tap router
   useEffect(() => {

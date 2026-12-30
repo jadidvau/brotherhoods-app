@@ -47,6 +47,7 @@ import {
   disburseLoanWithSchedule,
   recordCashInstallment,
 } from '../services/adminActions';
+import { sendPushNotification } from '../services/pushService';
 import { safeFileName, uploadFileToStorage } from '../services/storageService';
 import type {
   AppRoute,
@@ -912,6 +913,12 @@ export function AdminPage({ navigate }: { navigate: (r: AppRoute) => void }) {
           read: false,
           createdAt: serverTimestamp(),
         });
+        sendPushNotification({
+          title: `New Notice: ${noticeTitle.trim()}`,
+          body: noticeBody.trim().slice(0, 140),
+          targetAll: true,
+          urlTab: 'notices',
+        });
         showToast(t('noticePublished'), 'success');
       }
       resetNoticeForm();
@@ -952,6 +959,12 @@ export function AdminPage({ navigate }: { navigate: (r: AppRoute) => void }) {
         createdBy: firebaseUser.uid,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
+      });
+      sendPushNotification({
+        title: `New Event / Meeting`,
+        body: [eventTitle.trim(), eventDate, eventLocation.trim()].filter(Boolean).join(' · ').slice(0, 140),
+        targetAll: true,
+        urlTab: 'events',
       });
       setEventTitle('');
       setEventDate('');

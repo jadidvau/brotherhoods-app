@@ -1,4 +1,5 @@
 import { Capacitor, registerPlugin } from '@capacitor/core';
+import { requestOneSignalPermission } from '../services/oneSignalService';
 
 interface SystemSettingsBridge {
   getPermissionStatus(): Promise<{
@@ -46,15 +47,32 @@ export function getWebNotificationPermission(): NotificationPermission | 'unsupp
 }
 
 export async function requestAlertPermission(): Promise<'granted' | 'denied' | 'default' | 'native_settings' | 'unsupported'> {
-  if (isAndroidNative() && Capacitor.isPluginAvailable('ApkInstaller')) {
+  if (isAndroidNative()) {
     try {
-      const status = await SystemSettings.getPermissionStatus();
-      if (status.notificationsEnabled) return 'granted';
-      await SystemSettings.openNotificationSettings();
-      return 'native_settings';
+      const osGranted = await requestOneSignalPermission(false);
+      if (osGranted) return 'granted';
     } catch {
-      return 'unsupported';
+      // fall through to native settings check
     }
+    if (Capacitor.isPluginAvailable('ApkInstaller')) {
+      try {
+        const status = await SystemSettings.getPermissionStatus();
+        if (status.notificationsEnabled) return 'granted';
+        await SystemSettings.openNotificationSettings();
+        return 'native_settings';
+      } catch {
+        return 'unsupported';
+      }
+    }
+    return 'unsupported';
+  }
+
+  // Web & iPhone Safari PWA: ask via OneSignal v16 and fall back to browser Notification API
+  try {
+    const osGranted = await requestOneSignalPermission(false);
+    if (osGranted) return 'granted';
+  } catch {
+    // fall through to native Notification prompt
   }
 
   if (typeof window === 'undefined' || typeof Notification === 'undefined') {

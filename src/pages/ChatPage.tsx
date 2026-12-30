@@ -50,7 +50,13 @@ import { useLanguage } from '../context/LanguageContext';
 import { useToast } from '../context/ToastContext';
 import { Avatar } from '../components/Avatar';
 import { EmptyState } from '../components/EmptyState';
+import {
+  MentionAutocomplete,
+  applyMentionSelection,
+  detectMentionTrigger,
+} from '../components/MentionAutocomplete';
 import { MembersOnlyGate } from '../components/MembersOnlyGate';
+import { sendPushNotification } from '../services/pushService';
 import { compressImageFile, safeFileName, uploadFileToStorage } from '../services/storageService';
 import type {
   AppRoute,
@@ -116,6 +122,7 @@ export function ChatPage({
   const [selectedMentionUids, setSelectedMentionUids] = useState<string[]>([]);
   const [mentionQuery, setMentionQuery] = useState<string | null>(null);
   const [mentionTriggerStart, setMentionTriggerStart] = useState<number>(-1);
+  const [mentionTriggerLen, setMentionTriggerLen] = useState<number>(0);
   const [replyTo, setReplyTo] = useState<ChatMessage | null>(null);
   const [editingMsg, setEditingMsg] = useState<ChatMessage | null>(null);
   const [selectedMsg, setSelectedMsg] = useState<ChatMessage | null>(null);
@@ -289,38 +296,6 @@ export function ChatPage({
     [groupMembers]
   );
 
-  const mentionSuggestions = useMemo(() => {
-    if (mentionQuery === null) return [];
-    const q = mentionQuery.trim().toLowerCase();
-    const everyoneLabel = lang === 'bn' ? 'সবাই' : 'everyone';
-    const everyoneItem = {
-      uid: EVERYONE_MENTION_UID,
-      name: everyoneLabel,
-      displayName: lang === 'bn' ? '@সবাই (Everyone)' : '@everyone (All members)',
-      designation: lang === 'bn' ? 'সকল সদস্যকে নোটিফিকেশন পাঠান' : 'Notify all verified members',
-      memberId: 'ALL',
-      photoUrl: null as string | null,
-      isEveryone: true,
-    };
-    const showEveryone =
-      !q || 'everyone'.includes(q) || 'all'.includes(q) || 'সবাই'.includes(q);
-    const filteredMembers = mentionMemberPool
-      .filter(
-        (m) =>
-          !q ||
-          m.name.toLowerCase().includes(q) ||
-          m.memberId.toLowerCase().includes(q) ||
-          m.designation.toLowerCase().includes(q)
-      )
-      .slice(0, 20)
-      .map((m) => ({
-        ...m,
-        displayName: m.name,
-        isEveryone: false,
-      }));
-    return showEveryone ? [everyoneItem, ...filteredMembers] : filteredMembers;
-  }, [mentionQuery, mentionMemberPool, lang]);
-
   if (!firebaseUser || !isActiveMember) {
     return <MembersOnlyGate navigate={navigate} title={t('groupChat')} />;
   }
@@ -339,21 +314,18 @@ export function ChatPage({
     }
   };
 
-  const detectMentionTrigger = (val: string) => {
-    const match = val.match(/(?:^|\s)@([^\s@]*)$/);
-    if (match) {
-      const tokenWithAt = `@${match[1]}`;
-      setMentionQuery(match[1]);
-      setMentionTriggerStart(val.lastIndexOf(tokenWithAt));
+  const handleInputChange = (val: string, cursorPos?: number | null) => {
+    setText(val);
+    const trigger = detectMentionTrigger(val, cursorPos);
+    if (trigger) {
+      setMentionQuery(trigger.query);
+      setMentionTriggerStart(trigger.startIndex);
+      setMentionTriggerLen(trigger.query.length);
     } else {
       setMentionQuery(null);
       setMentionTriggerStart(-1);
+      setMentionTriggerLen(0);
     }
-  };
-
-  const handleInputChange = (val: string) => {
-    setText(val);
-    detectMentionTrigger(val);
     if (typingTimeoutRef.current) window.clearTimeout(typingTimeoutRef.current);
     void updateTyping(val.trim().length > 0);
     typingTimeoutRef.current = window.setTimeout(() => {
@@ -362,11 +334,12 @@ export function ChatPage({
   };
 
   const insertMention = (uid: string, name: string) => {
-    const insertText = `@${name} `;
-    const nextText =
-      mentionTriggerStart >= 0
-        ? `${text.slice(0, mentionTriggerStart)}${insertText}`
-        : `${text}${text && !text.endsWith(' ') ? ' ' : ''}${insertText}`;
+    const nextText = applyMentionSelection(
+      text,
+      mentionTriggerStart,
+      name,
+      mentionTriggerLen
+    );
     setText(nextText);
     setSelectedMentionUids((prev) =>
       uid === EVERYONE_MENTION_UID
@@ -377,6 +350,7 @@ export function ChatPage({
     );
     setMentionQuery(null);
     setMentionTriggerStart(-1);
+    setMentionTriggerLen(0);
     window.setTimeout(() => inputRef.current?.focus(), 20);
   };
 
@@ -452,12 +426,37 @@ export function ChatPage({
         },
         body
       );
+
+      // Fire-and-forget push notification for @everyone / specific @mentions
+      if (computedMentions.length > 0) {
+        const sender = profile?.fullName || 'Member';
+        if (computedMentions.includes(EVERYONE_MENTION_UID)) {
+          sendPushNotification({
+            title: `${sender} mentioned @everyone`,
+            body: body.slice(0, 140),
+            targetAll: true,
+            urlTab: 'chat',
+          });
+        } else {
+          const targetUids = computedMentions.filter((uid) => uid !== firebaseUser.uid);
+          if (targetUids.length > 0) {
+            sendPushNotification({
+              title: `${sender} mentioned you`,
+              body: body.slice(0, 140),
+              targetUids,
+              urlTab: 'chat',
+            });
+          }
+        }
+      }
+
       if (!overrideText) {
         setText('');
         setReplyTo(null);
         setSelectedMentionUids([]);
         setMentionQuery(null);
         setMentionTriggerStart(-1);
+        setMentionTriggerLen(0);
       }
       setShowEmojiTray(false);
       void updateTyping(false);
@@ -705,6 +704,12 @@ export function ChatPage({
         },
         `📅 ${title}`
       );
+      sendPushNotification({
+        title: 'New Event / Meeting',
+        body: [title, subtitle].filter(Boolean).join(' · ').slice(0, 140),
+        targetAll: true,
+        urlTab: 'events',
+      });
       setEventTitle('');
       setEventTime('');
       setEventLocation('');
@@ -1340,60 +1345,26 @@ export function ChatPage({
         </div>
       )}
 
-      {/* @Mention Autocomplete Popup */}
-      {canSend && mentionQuery !== null && mentionSuggestions.length > 0 && (
-        <div className="mx-2 mb-1 max-h-56 overflow-y-auto overscroll-contain rounded-2xl bg-white dark:bg-slate-900 border border-amber-300/70 dark:border-amber-600/50 shadow-xl divide-y divide-slate-100 dark:divide-slate-800 shrink-0 animate-fade-up">
-          {mentionSuggestions.map((item) => (
-            <button
-              key={item.uid}
-              type="button"
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => insertMention(item.uid, item.name)}
-              className="w-full px-3 py-2.5 flex items-center gap-2.5 text-left hover:bg-emerald-50 dark:hover:bg-emerald-950/40 active:bg-emerald-100/70 transition-colors"
-            >
-              {item.isEveryone ? (
-                <div className="w-8 h-8 rounded-full bg-gradient-to-br from-amber-400 to-emerald-700 text-white text-xs font-extrabold flex items-center justify-center shrink-0">
-                  @
-                </div>
-              ) : (
-                <Avatar src={item.photoUrl} name={item.name} size="sm" />
-              )}
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-1.5 min-w-0">
-                  <span
-                    className={`text-xs font-bold truncate ${
-                      item.isEveryone
-                        ? 'text-amber-700 dark:text-amber-300'
-                        : 'text-slate-900 dark:text-slate-100'
-                    }`}
-                  >
-                    {item.displayName}
-                  </span>
-                  {!item.isEveryone && item.memberId && (
-                    <span className="text-[9px] font-mono-data px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 shrink-0">
-                      {item.memberId}
-                    </span>
-                  )}
-                </div>
-                <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
-                  {item.designation}
-                </div>
-              </div>
-            </button>
-          ))}
-        </div>
-      )}
-
-      {/* Messenger-Style Input Bar */}
-      {!canSend ? (
-        <div className="px-4 py-3 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 text-center text-xs text-slate-500 dark:text-slate-400 shrink-0">
-          {t('adminsOnly')}
-        </div>
-      ) : (
-        <form
-          onSubmit={(e) => void sendMessage(e)}
-          className="px-2 py-2 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 flex items-center gap-1 shrink-0"
-        >
+      {/* Messenger-Style Input Bar with shared @Mention Autocomplete */}
+      <div className="relative shrink-0">
+        {canSend && (
+          <MentionAutocomplete
+            query={mentionQuery}
+            members={mentionMemberPool}
+            lang={lang}
+            onSelect={insertMention}
+            className="absolute bottom-full left-2 right-2 mb-1.5"
+          />
+        )}
+        {!canSend ? (
+          <div className="px-4 py-3 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 text-center text-xs text-slate-500 dark:text-slate-400">
+            {t('adminsOnly')}
+          </div>
+        ) : (
+          <form
+            onSubmit={(e) => void sendMessage(e)}
+            className="px-2 py-2 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 flex items-center gap-1"
+          >
           {/* [+] Expandable Feature Box toggle */}
           <button
             type="button"
@@ -1417,7 +1388,16 @@ export function ChatPage({
               ref={inputRef}
               value={text}
               onFocus={() => setShowFeatureBox(false)}
-              onChange={(e) => handleInputChange(e.target.value)}
+              onChange={(e) => handleInputChange(e.target.value, e.target.selectionStart)}
+              onClick={(e) => {
+                const target = e.currentTarget;
+                const trigger = detectMentionTrigger(target.value, target.selectionStart);
+                if (trigger) {
+                  setMentionQuery(trigger.query);
+                  setMentionTriggerStart(trigger.startIndex);
+                  setMentionTriggerLen(trigger.query.length);
+                }
+              }}
               placeholder={recording ? `${t('recordingVoice')} ${recordSec}s` : t('typeMessage')}
               disabled={recording}
               className="w-full min-w-0 bg-transparent text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-500 dark:placeholder:text-slate-400 focus:outline-none py-1.5"
@@ -1484,6 +1464,7 @@ export function ChatPage({
           )}
         </form>
       )}
+      </div>
 
       {/* Expandable 2x3 Messenger Feature Box */}
       {showFeatureBox && canSend && (

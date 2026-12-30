@@ -6,6 +6,7 @@ import { db } from '../config/firebase';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import { useToast } from '../context/ToastContext';
+import { sendPushNotification } from '../services/pushService';
 import { formatFriendlyError } from '../utils/firestoreErrors';
 
 function toDatetimeLocalPlusHours(hours: number): string {
@@ -114,6 +115,12 @@ export function AddNoticeSheet({ open, onClose }: AddNoticeSheetProps) {
         linkTab: 'notices',
         read: false,
         createdAt: serverTimestamp(),
+      });
+      sendPushNotification({
+        title: `New Notice: ${tEn}`,
+        body: bEn.slice(0, 140),
+        targetAll: true,
+        urlTab: 'notices',
       });
       showToast(t('noticePublished'), 'success');
       onClose();

@@ -84,6 +84,8 @@ jobs:
           VITE_FIREBASE_MESSAGING_SENDER_ID: ${{ secrets.VITE_FIREBASE_MESSAGING_SENDER_ID }}
           VITE_FIREBASE_APP_ID: ${{ secrets.VITE_FIREBASE_APP_ID }}
           VITE_FIREBASE_FIRESTORE_DATABASE_ID: ${{ secrets.VITE_FIREBASE_FIRESTORE_DATABASE_ID }}
+          VITE_ONESIGNAL_APP_ID: ${{ secrets.VITE_ONESIGNAL_APP_ID }}
+          VITE_PUSH_RELAY_URL: ${{ secrets.VITE_PUSH_RELAY_URL }}
         run: |
           MISSING=""
           for VAR in \
@@ -117,6 +119,12 @@ jobs:
           VITE_FIREBASE_APP_ID=${VITE_FIREBASE_APP_ID}
           VITE_FIREBASE_FIRESTORE_DATABASE_ID=${VITE_FIREBASE_FIRESTORE_DATABASE_ID}
           EOF
+          if [ -n "${VITE_ONESIGNAL_APP_ID}" ]; then
+            echo "VITE_ONESIGNAL_APP_ID=${VITE_ONESIGNAL_APP_ID}" >> .env.production
+          fi
+          if [ -n "${VITE_PUSH_RELAY_URL}" ]; then
+            echo "VITE_PUSH_RELAY_URL=${VITE_PUSH_RELAY_URL}" >> .env.production
+          fi
 
       - name: Build web production bundle (dist/)
         run: npm run build

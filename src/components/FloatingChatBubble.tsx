@@ -22,7 +22,13 @@ import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import { useToast } from '../context/ToastContext';
 import { chatHead } from '../plugins/chatHead';
+import {
+  MentionAutocomplete,
+  applyMentionSelection,
+  detectMentionTrigger,
+} from './MentionAutocomplete';
 import { showMentionAlert } from '../services/localNotificationService';
+import { sendPushNotification } from '../services/pushService';
 import type { AppRoute, ChatGroup, ChatGroupMember, ChatMessage } from '../types';
 import {
   getChatBubbleAlertsEnabled,
@@ -40,6 +46,7 @@ import {
 import { formatTime } from '../utils/format';
 import { formatFriendlyError } from '../utils/firestoreErrors';
 import {
+  EVERYONE_MENTION_UID,
   hasMentionForUser,
   parseTextWithMentions,
   resolveMentionsForMessage,
@@ -109,6 +116,10 @@ export function FloatingChatBubble({
 
   const [open, setOpen] = useState(false);
   const [replyText, setReplyText] = useState('');
+  const [selectedMentionUids, setSelectedMentionUids] = useState<string[]>([]);
+  const [mentionQuery, setMentionQuery] = useState<string | null>(null);
+  const [mentionTriggerStart, setMentionTriggerStart] = useState<number>(-1);
+  const [mentionTriggerLen, setMentionTriggerLen] = useState<number>(0);
   const [sending, setSending] = useState(false);
   const [emojiPickerMsgId, setEmojiPickerMsgId] = useState<string | null>(null);
   const [inputFocused, setInputFocused] = useState(false);
@@ -119,6 +130,7 @@ export function FloatingChatBubble({
   const initialLoadDoneRef = useRef<boolean>(false);
   const lastNotifiedMsgIdRef = useRef<string>('');
   const quickBottomRef = useRef<HTMLDivElement>(null);
+  const quickInputRef = useRef<HTMLInputElement>(null);
 
   const isHiddenRoute =
     currentRoute === 'chat' ||
@@ -242,6 +254,20 @@ export function FloatingChatBubble({
   const knownMemberNames = useMemo(
     () => groupMembers.map((m) => m.memberName).filter(Boolean),
     [groupMembers]
+  );
+
+  const mentionMemberPool = useMemo(
+    () =>
+      groupMembers
+        .filter((m) => m.uid && m.memberName && m.uid !== firebaseUser?.uid)
+        .map((m) => ({
+          uid: m.uid,
+          name: m.memberName,
+          designation: m.designation || (m.role === 'admin' ? 'Admin' : 'Member'),
+          memberId: m.memberId || '',
+          photoUrl: m.photoUrl || null,
+        })),
+    [groupMembers, firebaseUser?.uid]
   );
 
   // Listen to recent real Firestore messages for active group
@@ -441,6 +467,41 @@ export function FloatingChatBubble({
 
   const canSendInGroup = Boolean(activeGroup && (!activeGroup.adminsOnly || isAdmin));
 
+  const handleQuickInputChange = (val: string, cursorPos?: number | null) => {
+    setReplyText(val);
+    const trigger = detectMentionTrigger(val, cursorPos);
+    if (trigger) {
+      setMentionQuery(trigger.query);
+      setMentionTriggerStart(trigger.startIndex);
+      setMentionTriggerLen(trigger.query.length);
+    } else {
+      setMentionQuery(null);
+      setMentionTriggerStart(-1);
+      setMentionTriggerLen(0);
+    }
+  };
+
+  const insertQuickMention = (uid: string, name: string) => {
+    const nextText = applyMentionSelection(
+      replyText,
+      mentionTriggerStart,
+      name,
+      mentionTriggerLen
+    );
+    setReplyText(nextText);
+    setSelectedMentionUids((prev) =>
+      uid === EVERYONE_MENTION_UID
+        ? [EVERYONE_MENTION_UID]
+        : prev.includes(uid)
+          ? prev
+          : [...prev, uid]
+    );
+    setMentionQuery(null);
+    setMentionTriggerStart(-1);
+    setMentionTriggerLen(0);
+    window.setTimeout(() => quickInputRef.current?.focus(), 20);
+  };
+
   const handleQuickSend = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!db || !activeGroup?.id || !firebaseUser?.uid || !canSendInGroup) return;
@@ -450,7 +511,8 @@ export function FloatingChatBubble({
     try {
       const mentions = resolveMentionsForMessage(
         body,
-        groupMembers.map((m) => ({ uid: m.uid, name: m.memberName }))
+        mentionMemberPool.map((m) => ({ uid: m.uid, name: m.name })),
+        selectedMentionUids
       );
       await addDoc(collection(db, 'groups', activeGroup.id, 'messages'), {
         groupId: activeGroup.id,
@@ -474,7 +536,35 @@ export function FloatingChatBubble({
         lastMessageAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
+
+      // Fire-and-forget push notification for @everyone / specific @mentions
+      if (mentions.length > 0) {
+        const sender = profile?.fullName || 'Member';
+        if (mentions.includes(EVERYONE_MENTION_UID)) {
+          sendPushNotification({
+            title: `${sender} mentioned @everyone`,
+            body: body.slice(0, 140),
+            targetAll: true,
+            urlTab: 'chat',
+          });
+        } else {
+          const targetUids = mentions.filter((uid) => uid !== firebaseUser.uid);
+          if (targetUids.length > 0) {
+            sendPushNotification({
+              title: `${sender} mentioned you`,
+              body: body.slice(0, 140),
+              targetUids,
+              urlTab: 'chat',
+            });
+          }
+        }
+      }
+
       setReplyText('');
+      setSelectedMentionUids([]);
+      setMentionQuery(null);
+      setMentionTriggerStart(-1);
+      setMentionTriggerLen(0);
       window.setTimeout(() => quickBottomRef.current?.scrollIntoView({ behavior: 'smooth' }), 60);
     } catch (err) {
       showToast(formatFriendlyError(err, lang), 'error');
@@ -611,9 +701,9 @@ export function FloatingChatBubble({
           data-chat-bubble-popup="true"
           className="fixed inset-0 z-[75] flex items-end sm:items-center justify-center bg-black/50 backdrop-blur-[2px] p-3 pb-[calc(1rem+max(env(safe-area-inset-bottom),0.5rem))]"
         >
-          <div className="w-full max-w-[440px] h-[70dvh] max-h-[560px] rounded-3xl bg-white dark:bg-slate-900 border border-emerald-300/40 dark:border-emerald-800/70 shadow-2xl flex flex-col overflow-hidden animate-sheet-up">
+          <div className="w-full max-w-[440px] h-[70dvh] max-h-[560px] rounded-3xl bg-white dark:bg-slate-900 border border-emerald-300/40 dark:border-emerald-800/70 shadow-2xl flex flex-col overflow-visible animate-sheet-up">
             {/* Header */}
-            <div className="bg-emerald-royal-gradient text-white px-4 py-3 flex items-center justify-between gap-2 shrink-0">
+            <div className="bg-emerald-royal-gradient text-white px-4 py-3 rounded-t-3xl flex items-center justify-between gap-2 shrink-0">
               <div className="flex items-center gap-2.5 min-w-0">
                 <img
                   src={orgSettings?.logoUrl || DEFAULT_LOGO_URL}
@@ -790,34 +880,55 @@ export function FloatingChatBubble({
               <div ref={quickBottomRef} />
             </div>
 
-            {/* Instant Reply Input */}
-            <form
-              onSubmit={handleQuickSend}
-              className="p-3 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 flex items-center gap-2 shrink-0"
-            >
-              {canSendInGroup ? (
-                <>
-                  <input
-                    value={replyText}
-                    onChange={(e) => setReplyText(e.target.value)}
-                    placeholder={t('typeMessagePlaceholder')}
-                    className="flex-1 min-h-[42px] px-3.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-700"
-                  />
-                  <button
-                    type="submit"
-                    disabled={sending || !replyText.trim()}
-                    aria-label={lang === 'bn' ? 'পাঠান' : 'Send'}
-                    className="w-11 h-11 rounded-xl bg-emerald-800 hover:bg-emerald-900 disabled:opacity-45 text-white flex items-center justify-center shrink-0 transition-all active:scale-95"
-                  >
-                    <Send className="w-4 h-4" />
-                  </button>
-                </>
-              ) : (
-                <p className="w-full text-center text-xs text-slate-500 dark:text-slate-400 py-1.5">
-                  {t('adminsOnlyChat')}
-                </p>
+            {/* Instant Reply Input + Shared @Mention Autocomplete (no overflow-hidden clipping) */}
+            <div className="relative shrink-0 z-20">
+              {canSendInGroup && (
+                <MentionAutocomplete
+                  query={mentionQuery}
+                  members={mentionMemberPool}
+                  lang={lang}
+                  onSelect={insertQuickMention}
+                  className="absolute bottom-full left-2 right-2 mb-1.5"
+                />
               )}
-            </form>
+              <form
+                onSubmit={handleQuickSend}
+                className="p-3 rounded-b-3xl bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 flex items-center gap-2"
+              >
+                {canSendInGroup ? (
+                  <>
+                    <input
+                      ref={quickInputRef}
+                      value={replyText}
+                      onChange={(e) => handleQuickInputChange(e.target.value, e.target.selectionStart)}
+                      onClick={(e) => {
+                        const target = e.currentTarget;
+                        const trigger = detectMentionTrigger(target.value, target.selectionStart);
+                        if (trigger) {
+                          setMentionQuery(trigger.query);
+                          setMentionTriggerStart(trigger.startIndex);
+                          setMentionTriggerLen(trigger.query.length);
+                        }
+                      }}
+                      placeholder={t('typeMessagePlaceholder')}
+                      className="flex-1 min-h-[42px] px-3.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-700"
+                    />
+                    <button
+                      type="submit"
+                      disabled={sending || !replyText.trim()}
+                      aria-label={lang === 'bn' ? 'পাঠান' : 'Send'}
+                      className="w-11 h-11 rounded-xl bg-emerald-800 hover:bg-emerald-900 disabled:opacity-45 text-white flex items-center justify-center shrink-0 transition-all active:scale-95"
+                    >
+                      <Send className="w-4 h-4" />
+                    </button>
+                  </>
+                ) : (
+                  <p className="w-full text-center text-xs text-slate-500 dark:text-slate-400 py-1.5">
+                    {t('adminsOnlyChat')}
+                  </p>
+                )}
+              </form>
+            </div>
           </div>
         </div>
       )}

@@ -1,8 +1,8 @@
 {
   "name": "react-example",
   "private": true,
-  "version": "1.5.5",
-  "versionCode": 15,
+  "version": "1.5.6",
+  "versionCode": 16,
   "type": "module",
   "scripts": {
     "dev": "vite --port=3000 --host=0.0.0.0",
@@ -28,6 +28,7 @@
     "jspdf": "^4.2.1",
     "jspdf-autotable": "^5.0.9",
     "lucide-react": "^0.546.0",
+    "onesignal-cordova-plugin": "^5.7.1",
     "qrcode.react": "^4.2.0",
     "react": "^19.0.1",
     "react-dom": "^19.0.1",
