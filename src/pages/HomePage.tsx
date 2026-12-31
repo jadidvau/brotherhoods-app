@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   Banknote,
   Bell,
+  BookOpen,
   Calendar,
   ChevronRight,
   Clock,
@@ -42,6 +44,7 @@ import { NoticeDetailModal, getNoticeCategoryBadge } from '../components/NoticeD
 import { ManualDepositSheet } from '../components/ManualDepositSheet';
 import type {
   AppRoute,
+  CancellationRequest,
   EventItem,
   InstallmentRecord,
   InstallmentSchedule,
@@ -54,6 +57,7 @@ import { formatCurrency, formatDate, toLocalDigits } from '../utils/format';
 import { computeMemberInstallmentSummary } from '../utils/installmentUtils';
 import { getLoanStatusMeta } from '../utils/loanUtils';
 import { getNoticeBody, getNoticeTitle } from '../utils/noticeUtils';
+import { calculateInstallmentLateFee, getCancellationCountdown } from '../utils/policyUtils';
 
 export function HomePage({ navigate }: { navigate: (r: AppRoute) => void }) {
   const {
@@ -65,6 +69,7 @@ export function HomePage({ navigate }: { navigate: (r: AppRoute) => void }) {
     isActiveMember,
     bootstrapInitialized,
     orgSettings,
+    policySettings,
     unreadNotifications,
     savePreferences,
   } = useAuth();
@@ -80,6 +85,7 @@ export function HomePage({ navigate }: { navigate: (r: AppRoute) => void }) {
   // Public Organization Fund Overview & 0% Interest Loans Transparency
   const [ledgerEntries, setLedgerEntries] = useState<LedgerEntry[]>([]);
   const [publicLoans, setPublicLoans] = useState<LoanRequest[]>([]);
+  const [pendingCancellations, setPendingCancellations] = useState<CancellationRequest[]>([]);
 
   // Member real-time due card state (strictly from published schedule + override + paid records)
   const currentYear = new Date().getFullYear();
@@ -169,12 +175,18 @@ export function HomePage({ navigate }: { navigate: (r: AppRoute) => void }) {
       },
       () => setPublicLoans([])
     );
+    const unsubCancel = onSnapshot(
+      query(collection(firestore, 'cancellation_requests'), where('status', '==', 'notice_pending'), limit(20)),
+      (s) => setPendingCancellations(s.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<CancellationRequest, 'id'>) }))),
+      () => setPendingCancellations([])
+    );
     return () => {
       unsubSched();
       unsubOver();
       unsubInst();
       unsubLedger();
       unsubLoans();
+      unsubCancel();
     };
   }, [firebaseUser?.uid, isActiveMember, currentYear]);
 
@@ -182,6 +194,18 @@ export function HomePage({ navigate }: { navigate: (r: AppRoute) => void }) {
     () => computeMemberInstallmentSummary({ schedule, override, records: instRecords }),
     [schedule, override, instRecords]
   );
+
+  const totalPendingLateFee = useMemo(
+    () =>
+      dueSummary.months
+        .filter((item) => item.status === 'due')
+        .reduce(
+          (sum, item) => sum + calculateInstallmentLateFee(item.amount, currentYear, item.month, policySettings).lateFee,
+          0
+        ),
+    [dueSummary.months, currentYear, policySettings]
+  );
+  const displayTotalDue = dueSummary.totalDue + totalPendingLateFee;
 
   const orgFundSummary = useMemo(() => {
     let totalCollected = 0;
@@ -231,6 +255,7 @@ export function HomePage({ navigate }: { navigate: (r: AppRoute) => void }) {
     { label: lang === 'bn' ? 'ঋণ / ধার' : 'Loans', route: 'loans', icon: HandCoins, memberOnly: true },
     { label: t('polls'), route: 'polls', icon: Vote, memberOnly: true },
     { label: t('directory'), route: 'directory', icon: Phone, memberOnly: true },
+    { label: lang === 'bn' ? 'নিয়মাবলী' : 'Rules', route: 'rules', icon: BookOpen },
     { label: t('about'), route: 'about', icon: Info },
   ];
 
@@ -381,7 +406,7 @@ export function HomePage({ navigate }: { navigate: (r: AppRoute) => void }) {
             <div className="flex items-center gap-3 min-w-0">
               <div
                 className={`w-11 h-11 rounded-2xl flex items-center justify-center shrink-0 ${
-                  dueSummary.totalDue > 0
+                  displayTotalDue > 0
                     ? 'bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-400'
                     : 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-400'
                 }`}
@@ -394,17 +419,23 @@ export function HomePage({ navigate }: { navigate: (r: AppRoute) => void }) {
                 </div>
                 <div
                   className={`text-lg font-bold tabular-nums leading-tight ${
-                    dueSummary.totalDue > 0
+                    displayTotalDue > 0
                       ? 'text-rose-700 dark:text-rose-400'
                       : 'text-slate-900 dark:text-slate-100'
                   }`}
                 >
-                  {formatCurrency(dueSummary.totalDue, currency, lang)}
+                  {formatCurrency(displayTotalDue, currency, lang)}
                 </div>
                 <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
                   {dueSummary.publishedCount === 0
                     ? t('notSet')
-                    : `${toLocalDigits(dueSummary.paidCount, lang)} ${t('paidCountLabel')} · ${toLocalDigits(dueSummary.dueCount, lang)} ${t('dueCountLabel')}`}
+                    : `${toLocalDigits(dueSummary.paidCount, lang)} ${t('paidCountLabel')} · ${toLocalDigits(dueSummary.dueCount, lang)} ${t('dueCountLabel')}${
+                        totalPendingLateFee > 0
+                          ? lang === 'bn'
+                            ? ` · জরিমানা ${formatCurrency(totalPendingLateFee, currency, lang)}`
+                            : ` · Incl. ${formatCurrency(totalPendingLateFee, currency, lang)} fine`
+                          : ''
+                      }`}
                 </div>
               </div>
             </div>
@@ -534,6 +565,45 @@ export function HomePage({ navigate }: { navigate: (r: AppRoute) => void }) {
               </p>
             )}
           </section>
+        )}
+
+        {/* Pending 30-day cancellation notices banner (Rule 2 public transparency) */}
+        {firebaseUser && isActiveMember && pendingCancellations.length > 0 && (
+          <div className="rounded-2xl bg-rose-50 dark:bg-rose-950/35 border border-rose-200 dark:border-rose-900/70 p-4 space-y-2">
+            <div className="flex items-center gap-2 text-rose-800 dark:text-rose-300 text-xs font-extrabold">
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+              <span>
+                {lang === 'bn'
+                  ? `সদস্যপদ বাতিলের অগ্রিম নোটিশ (${toLocalDigits(pendingCancellations.length, lang)})`
+                  : `Membership Cancellation Notice (${pendingCancellations.length})`}
+              </span>
+            </div>
+            <div className="space-y-1.5">
+              {pendingCancellations.slice(0, 3).map((req) => {
+                const cd = getCancellationCountdown(req.effectiveDate);
+                return (
+                  <div
+                    key={req.id}
+                    className="rounded-xl bg-white/80 dark:bg-slate-900/70 border border-rose-200/70 dark:border-rose-900/50 px-3 py-2 flex items-center justify-between gap-2 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <div className="font-bold text-slate-900 dark:text-slate-100 truncate">
+                        {req.memberName} {req.memberId ? `(${req.memberId})` : ''}
+                      </div>
+                      <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
+                        {req.reason}
+                      </div>
+                    </div>
+                    <span className="shrink-0 px-2 py-0.5 rounded-md bg-rose-100 dark:bg-rose-900/60 text-rose-800 dark:text-rose-200 text-[10px] font-bold whitespace-nowrap">
+                      {cd.isReadyToFinalize
+                        ? lang === 'bn' ? '৩০ দিন পূর্ণ' : 'Notice Complete'
+                        : lang === 'bn' ? `${toLocalDigits(cd.daysRemaining, lang)} দিন বাকি` : `${cd.daysRemaining}d left`}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
         )}
 
         {/* Pending approval banner */}

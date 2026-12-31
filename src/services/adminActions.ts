@@ -11,6 +11,7 @@ import {
 import { db } from '../config/firebase';
 import { OFFICIAL_GROUP_ID } from '../config/appVersion';
 import type {
+  CancellationRequest,
   LoanInstallment,
   LoanPayoutMethod,
   LoanRequest,
@@ -345,7 +346,7 @@ export async function approvePaymentWithReceipt(params: {
           paymentId,
           receiptNumber,
           updatedAt: serverTimestamp(),
-        });
+        }, { merge: true });
       }
 
       const receiptRef = doc(collection(firestore, 'receipts'));
@@ -473,6 +474,11 @@ export async function recordCashInstallment(params: {
 export async function recordManualDeposit(params: {
   member: { uid: string; fullName: string; memberId?: string | null };
   amount: number;
+  baseAmount?: number;
+  lateFee?: number;
+  overdueMonths?: number;
+  lateFeeWaived?: boolean;
+  lateFeeWaiveReason?: string | null;
   method: PaymentMethodId;
   billingMonth: string; // YYYY-MM
   date: string; // YYYY-MM-DD
@@ -525,6 +531,11 @@ export async function recordManualDeposit(params: {
         monthAmounts: { [String(month)]: cleanAmount },
         ratePerMonth: cleanAmount,
         subtotal: cleanAmount,
+        baseAmount: typeof params.baseAmount === 'number' ? params.baseAmount : cleanAmount,
+        lateFee: typeof params.lateFee === 'number' ? params.lateFee : 0,
+        overdueMonths: typeof params.overdueMonths === 'number' ? params.overdueMonths : 0,
+        lateFeeWaived: Boolean(params.lateFeeWaived),
+        lateFeeWaiveReason: params.lateFeeWaiveReason || null,
         charge: 0,
         totalPayable: cleanAmount,
         method: params.method,
@@ -554,6 +565,11 @@ export async function recordManualDeposit(params: {
         month,
         billingMonth: normalizedBillingMonth,
         amount: cleanAmount,
+        baseAmount: typeof params.baseAmount === 'number' ? params.baseAmount : cleanAmount,
+        lateFee: typeof params.lateFee === 'number' ? params.lateFee : 0,
+        overdueMonths: typeof params.overdueMonths === 'number' ? params.overdueMonths : 0,
+        lateFeeWaived: Boolean(params.lateFeeWaived),
+        lateFeeWaiveReason: params.lateFeeWaiveReason || null,
         status: 'paid',
         paymentId: paymentRef.id,
         receiptNumber,
@@ -714,6 +730,7 @@ export async function disburseLoanWithSchedule(params: {
   actorName?: string;
   trxId?: string;
   note?: string;
+  repayDays?: number;
 }): Promise<void> {
   if (!db || !params.loan.id) throw new Error('Invalid loan record');
   const firestore = db;
@@ -724,6 +741,8 @@ export async function disburseLoanWithSchedule(params: {
 
   const cleanTrx = (params.trxId || '').trim() || 'DISBURSED';
   const cleanNote = (params.note || '').trim() || null;
+  const repayDays = typeof params.repayDays === 'number' && params.repayDays > 0 ? params.repayDays : 45;
+  const dueDate = new Date(Date.now() + repayDays * 24 * 60 * 60 * 1000).toISOString().split('T')[0];
 
   try {
     const batch = writeBatch(firestore);
@@ -739,6 +758,9 @@ export async function disburseLoanWithSchedule(params: {
       disbursementTrxId: cleanTrx,
       disbursementNote: cleanNote,
       disbursedAt: serverTimestamp(),
+      dueDate,
+      overduePenalty: 0,
+      penaltyWaived: false,
       paidAmount: 0,
       remainingBalance: cleanAmount,
       totalInstallments: schedule.length,
@@ -932,4 +954,69 @@ export async function approveLoanRepayment(params: {
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `loan_installments/${instId}`);
   }
+}
+
+/**
+ * Admin / Super Admin action to waive an overdue loan penalty with a recorded reason.
+ */
+export async function waiveLoanPenalty(params: {
+  loanId: string;
+  adminUid: string;
+  reason: string;
+}): Promise<void> {
+  if (!db) throw new Error('Database unavailable');
+  const batch = writeBatch(db);
+  batch.update(doc(db, 'loan_requests', params.loanId), {
+    penaltyWaived: true,
+    penaltyWaiveReason: params.reason.trim().slice(0, 300) || 'Waived by Admin',
+    penaltyWaivedBy: params.adminUid,
+    overduePenalty: 0,
+    updatedAt: serverTimestamp(),
+  });
+  await batch.commit();
+}
+
+/**
+ * Admin / Super Admin action to finalize membership cancellation strictly after the 30-day notice period.
+ */
+export async function finalizeMembershipCancellation(params: {
+  request: CancellationRequest;
+  adminUid: string;
+  adminName: string;
+}): Promise<void> {
+  if (!db || !params.request.id) throw new Error('Invalid cancellation request');
+  const effMs = new Date(params.request.effectiveDate).getTime();
+  if (Number.isFinite(effMs) && Date.now() < effMs) {
+    throw new Error('Cannot finalize cancellation before the advance notice period ends.');
+  }
+  const firestore = db;
+  const batch = writeBatch(firestore);
+  batch.update(doc(firestore, 'cancellation_requests', params.request.id), {
+    status: 'cancelled',
+    finalizedBy: params.adminUid,
+    finalizedByName: params.adminName,
+    finalizedAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+  batch.update(doc(firestore, 'users', params.request.memberUid), {
+    status: 'inactive',
+    updatedAt: serverTimestamp(),
+  });
+  batch.update(doc(firestore, 'public_members', params.request.memberUid), {
+    status: 'inactive',
+    updatedAt: serverTimestamp(),
+  });
+  await batch.commit();
+
+  await addDoc(collection(firestore, 'notifications'), {
+    targetUid: params.request.memberUid,
+    titleEn: 'Membership Cancelled',
+    titleBn: 'সদস্যপদ বাতিল হয়েছে',
+    bodyEn: `Your membership cancellation notice period ended on ${params.request.effectiveDate} and has been finalized.`,
+    bodyBn: `আপনার সদস্যপদ বাতিলের নোটিশ মেয়াদ ${params.request.effectiveDate} তারিখে সম্পন্ন হওয়ায় সদস্যপদ বাতিল করা হয়েছে।`,
+    category: 'cancellation',
+    linkTab: 'profile',
+    read: false,
+    createdAt: serverTimestamp(),
+  });
 }

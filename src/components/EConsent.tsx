@@ -15,9 +15,10 @@ interface EConsentCardProps {
   accepted: boolean;
   onChange: (checked: boolean) => void;
   error?: string;
+  onOpenRules?: () => void;
 }
 
-export function EConsentCard({ accepted, onChange, error }: EConsentCardProps) {
+export function EConsentCard({ accepted, onChange, error, onOpenRules }: EConsentCardProps) {
   const { lang, t } = useLanguage();
   const [openModal, setOpenModal] = useState(false);
   const declaration = getConsentDeclaration(lang);
@@ -58,14 +59,25 @@ export function EConsentCard({ accepted, onChange, error }: EConsentCardProps) {
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={() => setOpenModal(true)}
-          className="w-full min-h-[38px] px-3 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-emerald-100/70 dark:hover:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors"
-        >
-          <FileText className="w-3.5 h-3.5" />
-          {t('readFullDeclaration')}
-        </button>
+        <div className="flex gap-2">
+          <button
+            type="button"
+            onClick={() => setOpenModal(true)}
+            className="flex-1 min-h-[38px] px-3 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-emerald-100/70 dark:hover:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors"
+          >
+            <FileText className="w-3.5 h-3.5" />
+            {t('readFullDeclaration')}
+          </button>
+          {onOpenRules && (
+            <button
+              type="button"
+              onClick={onOpenRules}
+              className="min-h-[38px] px-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 hover:bg-amber-100 dark:hover:bg-amber-900/50 border border-amber-300/60 dark:border-amber-700/60 text-amber-900 dark:text-amber-300 text-xs font-semibold flex items-center justify-center gap-1 shrink-0 transition-colors"
+            >
+              {lang === 'bn' ? 'নিয়মাবলী' : 'Rules'}
+            </button>
+          )}
+        </div>
 
         <label className="flex items-start gap-2.5 cursor-pointer select-none pt-1">
           <input

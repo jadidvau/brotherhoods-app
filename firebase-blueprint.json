@@ -325,6 +325,45 @@
         "repaymentMethod": { "type": "string", "enum": ["bkash", "nagad", "rocket", "cash", "bank"] }
       },
       "required": ["loanId", "memberUid", "installmentNumber", "totalInstallments", "dueMonth", "amount", "status"]
+    },
+    "PolicySettings": {
+      "title": "PolicySettings",
+      "description": "Official organization rules and enforcement parameters editable only by Admin/Super Admin.",
+      "type": "object",
+      "properties": {
+        "monthlyInstallment": { "type": "number" },
+        "lateFeePercent": { "type": "number" },
+        "loanMinMonths": { "type": "number" },
+        "loanPersonalLimitPercent": { "type": "number" },
+        "loanOrgPoolLimitPercent": { "type": "number" },
+        "loanRepayDays": { "type": "number" },
+        "loanOverduePenaltyPercent": { "type": "number" },
+        "cancellationNoticeDays": { "type": "number" }
+      },
+      "required": [
+        "monthlyInstallment",
+        "lateFeePercent",
+        "loanMinMonths",
+        "loanPersonalLimitPercent",
+        "loanOrgPoolLimitPercent",
+        "loanRepayDays",
+        "loanOverduePenaltyPercent",
+        "cancellationNoticeDays"
+      ]
+    },
+    "CancellationRequest": {
+      "title": "CancellationRequest",
+      "description": "Public 30-day advance membership cancellation notice request.",
+      "type": "object",
+      "properties": {
+        "memberUid": { "type": "string", "maxLength": 128 },
+        "memberId": { "type": "string", "maxLength": 40 },
+        "memberName": { "type": "string", "maxLength": 120 },
+        "reason": { "type": "string", "maxLength": 1000 },
+        "effectiveDate": { "type": "string", "maxLength": 20 },
+        "status": { "type": "string", "enum": ["notice_pending", "withdrawn", "cancelled"] }
+      },
+      "required": ["memberUid", "memberName", "reason", "effectiveDate", "status"]
     }
   },
   "firestore": {
@@ -360,6 +399,8 @@
     "/presence/{uid}": { "schema": "PresenceState", "description": "Member online/last-seen presence." },
     "/notifications/{notifId}": { "schema": { "$ref": "#/entities/Notification" }, "description": "In-app and FCM notifications." },
     "/loan_requests/{loanId}": { "schema": { "$ref": "#/entities/LoanRequest" }, "description": "Public interest-free member loan requests (readable by verified members)." },
-    "/loan_installments/{instId}": { "schema": { "$ref": "#/entities/LoanInstallment" }, "description": "Public monthly 0% interest loan repayment installments (readable by verified members)." }
+    "/loan_installments/{instId}": { "schema": { "$ref": "#/entities/LoanInstallment" }, "description": "Public monthly 0% interest loan repayment installments (readable by verified members)." },
+    "/settings/policy": { "schema": { "$ref": "#/entities/PolicySettings" }, "description": "Editable organization policy & rules parameters." },
+    "/cancellation_requests/{reqId}": { "schema": { "$ref": "#/entities/CancellationRequest" }, "description": "Public 30-day membership cancellation notice requests." }
   }
 }

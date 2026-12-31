@@ -55,6 +55,7 @@ import { ChatPage } from './pages/ChatPage';
 import { ProfilePage } from './pages/ProfilePage';
 import { AdminPage } from './pages/AdminPage';
 import { DeveloperPage } from './pages/DeveloperPage';
+import { RulesPage } from './pages/RulesPage';
 import {
   AboutPage,
   BloodPage,
@@ -591,6 +592,8 @@ function AppShell() {
         return <GalleryPage navigate={navigate} />;
       case 'about':
         return <AboutPage navigate={navigate} />;
+      case 'rules':
+        return <RulesPage navigate={navigate} />;
       case 'developer':
         return <DeveloperPage onBack={() => navigate(developerOrigin, true)} />;
       case 'ledger':

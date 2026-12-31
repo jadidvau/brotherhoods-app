@@ -24,11 +24,14 @@ import {
 } from 'firebase/firestore';
 import { auth, db, isFirebaseConfigured } from '../config/firebase';
 import { CONSENT_VERSION } from '../constants/consent';
+import { DEFAULT_POLICY_SETTINGS, RULES_VERSION } from '../constants/policy';
+import { resolvePolicy } from '../utils/policyUtils';
 import type {
   BloodGroup,
   Language,
   OrganizationSettings,
   PaymentMethodsSettings,
+  PolicySettings,
   ThemeMode,
   UserProfile,
 } from '../types';
@@ -49,6 +52,9 @@ interface RegisterPayload {
   photoUrl?: string | null;
   consentAccepted: boolean;
   consentLanguage: Language;
+  linkedOwnerPhone?: string;
+  accountGroupTag?: string;
+  isAdditionalId?: boolean;
 }
 
 interface AuthContextValue {
@@ -62,6 +68,7 @@ interface AuthContextValue {
   bootstrapInitialized: boolean | null;
   orgSettings: OrganizationSettings | null;
   paymentSettings: PaymentMethodsSettings | null;
+  policySettings: PolicySettings;
   unreadNotifications: number;
   refreshSettings: () => Promise<void>;
   refreshProfile: () => Promise<void>;
@@ -69,6 +76,7 @@ interface AuthContextValue {
   loginWithGoogle: () => Promise<'signed_in' | 'needs_consent'>;
   completeGoogleRegistration: (consentAccepted: boolean, consentLanguage: Language) => Promise<void>;
   registerApplicant: (payload: RegisterPayload) => Promise<User>;
+  acknowledgeRules: () => Promise<void>;
   sendReset: (emailOrMobile: string) => Promise<void>;
   savePreferences: (prefs: { lang?: Language; theme?: ThemeMode }) => Promise<void>;
   logout: () => Promise<void>;
@@ -85,6 +93,7 @@ const AuthContext = createContext<AuthContextValue>({
   bootstrapInitialized: null,
   orgSettings: null,
   paymentSettings: null,
+  policySettings: DEFAULT_POLICY_SETTINGS,
   unreadNotifications: 0,
   refreshSettings: async () => {},
   refreshProfile: async () => {},
@@ -94,6 +103,7 @@ const AuthContext = createContext<AuthContextValue>({
   registerApplicant: async () => {
     throw new Error('Auth not ready');
   },
+  acknowledgeRules: async () => {},
   sendReset: async () => {},
   savePreferences: async () => {},
   logout: async () => {},
@@ -110,6 +120,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [bootstrapInitialized, setBootstrapInitialized] = useState<boolean | null>(null);
   const [orgSettings, setOrgSettings] = useState<OrganizationSettings | null>(null);
   const [paymentSettings, setPaymentSettings] = useState<PaymentMethodsSettings | null>(null);
+  const [policySettings, setPolicySettings] = useState<PolicySettings>(DEFAULT_POLICY_SETTINGS);
   const [unreadNotifications, setUnreadNotifications] = useState(0);
 
   const loadBootstrapAndOrg = useCallback(async () => {
@@ -195,6 +206,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       () => {}
     );
 
+    const unsubPolicy = onSnapshot(
+      doc(firestore, 'settings', 'policy'),
+      (snap) => {
+        setPolicySettings(
+          snap.exists() ? resolvePolicy(snap.data() as Partial<PolicySettings>) : DEFAULT_POLICY_SETTINGS
+        );
+      },
+      () => setPolicySettings(DEFAULT_POLICY_SETTINGS)
+    );
+
     const unsubAuth = onAuthStateChanged(
       auth,
       async (user) => {
@@ -229,6 +250,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return () => {
       window.clearTimeout(bootTimeout);
       unsubOrg();
+      unsubPolicy();
       unsubAuth();
     };
   }, [loadBootstrapAndOrg, loadPaymentSettings, loadUserProfile]);
@@ -362,7 +384,20 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
     const cleanMobile = normalizeMobile(payload.mobile);
     const cleanName = payload.fullName.trim().slice(0, 120);
-    const authEmail = payload.email?.trim() ? payload.email.trim() : mobileToAuthEmail(cleanMobile);
+    const cleanEmail = payload.email?.trim() || '';
+    const cleanLinkedPhone = payload.linkedOwnerPhone?.trim().slice(0, 32) || null;
+    const cleanGroupTag = payload.accountGroupTag?.trim().slice(0, 64) || null;
+
+    // Support Multi-ID Membership (Rule 7): if registering an extra ID with same phone and no separate email,
+    // generate a unique alias auth email so Firebase Auth allows the second membership account cleanly.
+    let authEmail = cleanEmail ? cleanEmail : mobileToAuthEmail(cleanMobile);
+    if (!cleanEmail && payload.isAdditionalId) {
+      const slug = (cleanGroupTag || String(Date.now()).slice(-4))
+        .toLowerCase()
+        .replace(/[^a-z0-9]/g, '')
+        .slice(0, 12) || String(Date.now()).slice(-4);
+      authEmail = `${cleanMobile}+${slug}@brotherhoods.app`;
+    }
 
     const cred = await createUserWithEmailAndPassword(auth, authEmail, payload.password);
     const user = cred.user;
@@ -372,7 +407,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       fullName: cleanName,
       fatherName: payload.fatherName.trim().slice(0, 120),
       mobile: cleanMobile,
-      email: payload.email?.trim() || '',
+      email: cleanEmail || (payload.isAdditionalId ? authEmail : ''),
       bloodGroup: payload.bloodGroup,
       presentAddress: payload.presentAddress.trim().slice(0, 400),
       permanentAddress: payload.permanentAddress.trim().slice(0, 400),
@@ -380,6 +415,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       status: 'pending',
       role: 'applicant',
       designation: null,
+      linkedOwnerPhone: cleanLinkedPhone,
+      accountGroupTag: cleanGroupTag,
+      rulesAcceptedVersion: RULES_VERSION,
+      rulesAcceptedAt: serverTimestamp(),
+      joinedAt: serverTimestamp(),
       bloodDonation: { available: false, lastDonatedDate: null, sharePhonePublic: false },
       preferences: { lang: payload.consentLanguage, theme: 'light' },
       consent: {
@@ -460,6 +500,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     [profile?.preferences?.lang, profile?.preferences?.theme]
   );
 
+  const acknowledgeRules = useCallback(async () => {
+    if (!db || !auth?.currentUser) throw new Error('Please sign in first.');
+    const uid = auth.currentUser.uid;
+    await updateDoc(doc(db, 'users', uid), {
+      rulesAcceptedVersion: RULES_VERSION,
+      rulesAcceptedAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    setProfile((prev) =>
+      prev ? { ...prev, rulesAcceptedVersion: RULES_VERSION, rulesAcceptedAt: new Date().toISOString() } : prev
+    );
+  }, []);
+
   return (
     <AuthContext.Provider
       value={{
@@ -473,6 +526,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         bootstrapInitialized,
         orgSettings,
         paymentSettings,
+        policySettings,
         unreadNotifications,
         refreshSettings: async () => {
           await Promise.all([loadBootstrapAndOrg(), loadPaymentSettings()]);
@@ -486,6 +540,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         loginWithGoogle,
         completeGoogleRegistration,
         registerApplicant,
+        acknowledgeRules,
         sendReset,
         savePreferences,
         logout,

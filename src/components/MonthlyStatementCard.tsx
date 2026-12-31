@@ -20,9 +20,10 @@ import {
 import type { InstallmentRecord, LedgerEntry, LoanRequest } from '../types';
 import { formatCurrency, toLocalDigits } from '../utils/format';
 import { formatBillingMonth, getCurrentBillingMonth } from '../utils/loanUtils';
+import { calculateLoanDueAndPenalty } from '../utils/policyUtils';
 
 export function MonthlyStatementCard() {
-  const { firebaseUser, profile, isAdmin, isActiveMember, orgSettings } = useAuth();
+  const { firebaseUser, profile, isAdmin, isActiveMember, orgSettings, policySettings } = useAuth();
   const { lang } = useLanguage();
   const { showToast } = useToast();
   const currency = orgSettings?.currency || '৳';
@@ -199,10 +200,19 @@ export function MonthlyStatementCard() {
     if (generatingPdf) return;
     setGeneratingPdf(true);
     try {
+      const lateFeesCollected = monthDeposits.reduce(
+        (sum, d) => sum + (d.lateFeeWaived ? 0 : Number(d.lateFee || 0)),
+        0
+      );
+      const overdueLoanPenalties = publicLoans.reduce(
+        (sum, l) => sum + calculateLoanDueAndPenalty(l, policySettings).penaltyAmount,
+        0
+      );
       const res =
         isAdmin && viewMode === 'org'
           ? await downloadAdminMonthlyReportPdf({
               org: orgSettings,
+              policy: policySettings,
               billingMonth: selectedMonth,
               grandMonthlyTotal: monthlySum,
               grandCumulativeTotal: orgSummary.totalCollected || cumulativeSum,
@@ -210,20 +220,29 @@ export function MonthlyStatementCard() {
               totalLoanDisbursed: orgSummary.totalLoanDisbursed,
               totalLoanRepaid: orgSummary.totalLoanRepaid,
               availableNetBalance: orgSummary.availableBalance,
+              lateFeesCollected,
+              overdueLoanPenalties,
               rows: memberBreakdown,
-              loanRows: publicLoans.map((l) => ({
-                memberName: l.memberName,
-                memberId: l.memberId || '—',
-                amount: Number(l.amount || 0),
-                paid: Number(l.paidAmount || 0),
-                remaining: Number(l.remainingBalance || 0),
-                status: l.status,
-              })),
+              loanRows: publicLoans.map((l) => {
+                const dueInfo = calculateLoanDueAndPenalty(l, policySettings);
+                return {
+                  memberName: l.memberName,
+                  memberId: l.memberId || '—',
+                  amount: Number(l.amount || 0),
+                  paid: Number(l.paidAmount || 0),
+                  remaining: Number(l.remainingBalance || 0),
+                  status: l.status,
+                  dueDate: dueInfo.dueDateStr || l.dueDate || undefined,
+                  overduePenalty: dueInfo.penaltyAmount,
+                  penaltyWaived: dueInfo.penaltyWaived,
+                };
+              }),
               lang,
             })
           : await downloadPersonalStatementPdf({
               member: profile,
               org: orgSettings,
+              policy: policySettings,
               billingMonth: selectedMonth,
               monthlyDeposits: monthlySum,
               cumulativeDeposits: cumulativeSum,
@@ -231,19 +250,27 @@ export function MonthlyStatementCard() {
               deposits: monthDeposits.map((d) => ({
                 dateLabel: d.date || formatBillingMonth(monthKeyOf(d), 'en'),
                 amount: Number(d.amount || 0),
+                lateFee: Number(d.lateFee || 0),
+                lateFeeWaived: Boolean(d.lateFeeWaived),
                 receiptNumber: d.receiptNumber,
                 method: d.method || (d.isManualEntry ? 'CASH' : 'ONLINE'),
                 note: d.note || undefined,
               })),
-              loans: loans.map((l) => ({
-                loanId: l.id || 'LOAN',
-                amount: Number(l.amount || 0),
-                paid: Number(l.paidAmount || 0),
-                remaining: Number(l.remainingBalance || 0),
-                status: l.status,
-                durationMonths: l.durationMonths,
-                reason: l.reason,
-              })),
+              loans: loans.map((l) => {
+                const dueInfo = calculateLoanDueAndPenalty(l, policySettings);
+                return {
+                  loanId: l.id || 'LOAN',
+                  amount: Number(l.amount || 0),
+                  paid: Number(l.paidAmount || 0),
+                  remaining: Number(l.remainingBalance || 0),
+                  status: l.status,
+                  durationMonths: l.durationMonths,
+                  reason: l.reason,
+                  dueDate: dueInfo.dueDateStr || l.dueDate || undefined,
+                  overduePenalty: dueInfo.penaltyAmount,
+                  penaltyWaived: dueInfo.penaltyWaived,
+                };
+              }),
               orgSummary,
               lang,
             });

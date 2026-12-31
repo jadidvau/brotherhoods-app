@@ -1,8 +1,8 @@
 {
   "name": "react-example",
   "private": true,
-  "version": "1.6.1",
-  "versionCode": 18,
+  "version": "1.6.2",
+  "versionCode": 19,
   "type": "module",
   "scripts": {
     "dev": "vite --port=3000 --host=0.0.0.0",

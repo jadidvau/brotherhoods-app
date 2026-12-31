@@ -1,7 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import {
+  AlertTriangle,
   Banknote,
   BellRing,
+  BookOpen,
   Calendar,
   ChevronRight,
   Code2,
@@ -23,8 +25,9 @@ import {
   Wallet,
   X,
 } from 'lucide-react';
-import { doc, serverTimestamp, updateDoc } from 'firebase/firestore';
+import { collection, doc, limit, onSnapshot, query, serverTimestamp, updateDoc, where } from 'firebase/firestore';
 import { db } from '../config/firebase';
+import { RULES_VERSION } from '../constants/policy';
 import { APP_VERSION_CODE, APP_VERSION_NAME } from '../config/appVersion';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
@@ -34,6 +37,7 @@ import { Avatar } from '../components/Avatar';
 import { DigitalIdCard } from '../components/DigitalIdCard';
 import { EConsentProofModal } from '../components/EConsent';
 import { EmptyState } from '../components/EmptyState';
+import { CancellationRequestSheet } from '../components/CancellationRequestSheet';
 import { ManualDepositSheet } from '../components/ManualDepositSheet';
 import { MonthlyStatementCard } from '../components/MonthlyStatementCard';
 import { PWAInstallButton } from '../components/PWAInstallButton';
@@ -41,7 +45,8 @@ import { WhatsAppHelpButton } from '../components/WhatsAppHelpButton';
 import { chatHead } from '../plugins/chatHead';
 import { checkForRemoteUpdate, type UpdateCheckResult } from '../services/updateService';
 import { safeFileName, uploadFileToStorage } from '../services/storageService';
-import type { AppRoute, BloodGroup, RemoteRelease } from '../types';
+import type { AppRoute, BloodGroup, CancellationRequest, RemoteRelease } from '../types';
+import { getCancellationCountdown } from '../utils/policyUtils';
 import {
   getChatBubbleAlertsEnabled,
   getChatBubbleEnabled,
@@ -82,6 +87,9 @@ export function ProfilePage({
   const [editing, setEditing] = useState(false);
   const [showConsent, setShowConsent] = useState(false);
   const [showManualDeposit, setShowManualDeposit] = useState(false);
+  const [showCancelSheet, setShowCancelSheet] = useState(false);
+  const [myCancelReq, setMyCancelReq] = useState<CancellationRequest | null>(null);
+  const [withdrawingCancel, setWithdrawingCancel] = useState(false);
   const [fullName, setFullName] = useState(profile?.fullName || '');
   const [mobile, setMobile] = useState(profile?.mobile || '');
   const [bloodGroup, setBloodGroup] = useState<BloodGroup>(profile?.bloodGroup || 'O+');
@@ -104,6 +112,54 @@ export function ProfilePage({
       setUpdateCheck(initialUpdateCheck);
     }
   }, [initialUpdateCheck]);
+
+  useEffect(() => {
+    if (!db || !firebaseUser?.uid) {
+      setMyCancelReq(null);
+      return;
+    }
+    const q = query(
+      collection(db, 'cancellation_requests'),
+      where('memberUid', '==', firebaseUser.uid),
+      where('status', '==', 'notice_pending'),
+      limit(1)
+    );
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        if (snap.empty) {
+          setMyCancelReq(null);
+        } else {
+          const d = snap.docs[0];
+          setMyCancelReq({ id: d.id, ...(d.data() as Omit<CancellationRequest, 'id'>) });
+        }
+      },
+      () => setMyCancelReq(null)
+    );
+    return () => unsub();
+  }, [firebaseUser?.uid]);
+
+  const handleWithdrawCancellation = async () => {
+    if (!db || !myCancelReq?.id) return;
+    setWithdrawingCancel(true);
+    try {
+      await updateDoc(doc(db, 'cancellation_requests', myCancelReq.id), {
+        status: 'withdrawn',
+        withdrawnAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      showToast(
+        lang === 'bn'
+          ? 'বাতিলের আবেদন প্রত্যাহার করা হয়েছে।'
+          : 'Cancellation notice withdrawn.',
+        'success'
+      );
+    } catch (err) {
+      showToast(formatFriendlyError(err, lang), 'error');
+    } finally {
+      setWithdrawingCancel(false);
+    }
+  };
 
   useEffect(() => {
     if (!photoFile) {
@@ -378,6 +434,17 @@ export function ProfilePage({
           <span className="flex items-center gap-3"><Calendar className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />{t('meetingAttendance')}</span>
           <ChevronRight className="w-4 h-4 text-slate-400" />
         </button>
+        <button onClick={() => navigate('rules')} className="w-full min-h-[52px] px-4 flex items-center justify-between text-sm text-slate-800 dark:text-slate-200">
+          <span className="flex items-center gap-3"><BookOpen className="w-4 h-4 text-amber-600 dark:text-amber-400" />{lang === 'bn' ? 'নিয়মাবলী ও নীতিমালা' : 'Rules & Policy'}</span>
+          <span className="flex items-center gap-1.5 text-[11px] font-semibold">
+            {profile.rulesAcceptedVersion === RULES_VERSION ? (
+              <span className="text-emerald-700 dark:text-emerald-400">✓ v{RULES_VERSION}</span>
+            ) : (
+              <span className="text-amber-700 dark:text-amber-300">{lang === 'bn' ? 'পড়ুন' : 'Review'}</span>
+            )}
+            <ChevronRight className="w-4 h-4 text-slate-400" />
+          </span>
+        </button>
         <button onClick={() => setShowConsent(true)} className="w-full min-h-[52px] px-4 flex items-center justify-between text-sm text-slate-800 dark:text-slate-200">
           <span className="flex items-center gap-3"><FileCheck2 className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />{t('myEConsentTitle')}</span>
           <span className="flex items-center gap-1.5 text-[11px] font-semibold">
@@ -550,6 +617,64 @@ export function ProfilePage({
           )}
         </div>
       </div>
+
+      {/* Membership Status & Rule 2 Cancellation Notice */}
+      {profile.status === 'active' && !isAdmin && (
+        <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-4 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="text-xs font-extrabold text-slate-800 dark:text-slate-100 flex items-center gap-1.5">
+              <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400" />
+              {lang === 'bn' ? 'সদস্যপদ অবস্থা' : 'Membership Status'}
+            </div>
+            <span className="px-2 py-0.5 rounded-md bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 text-[10px] font-bold uppercase">
+              {profile.status}
+            </span>
+          </div>
+          {myCancelReq ? (
+            (() => {
+              const cd = getCancellationCountdown(myCancelReq.effectiveDate);
+              return (
+                <div className="rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 p-3 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-rose-800 dark:text-rose-200">
+                      {lang === 'bn' ? 'বাতিল নোটিশ চলমান' : 'Cancellation Notice Pending'}
+                    </span>
+                    <span className="px-2 py-0.5 rounded-md bg-rose-200/80 dark:bg-rose-900 text-rose-900 dark:text-rose-100 text-[10px] font-extrabold">
+                      {cd.isReadyToFinalize
+                        ? lang === 'bn' ? '৩০ দিন পূর্ণ' : 'Ready to finalize'
+                        : lang === 'bn' ? `${cd.daysRemaining} দিন বাকি` : `${cd.daysRemaining}d left`}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-rose-700 dark:text-rose-300 leading-relaxed">
+                    {lang === 'bn'
+                      ? `কার্যকর তারিখ: ${myCancelReq.effectiveDate}`
+                      : `Effective date: ${myCancelReq.effectiveDate}`}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => void handleWithdrawCancellation()}
+                    disabled={withdrawingCancel}
+                    className="w-full py-2 rounded-xl bg-white dark:bg-slate-900 border border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs font-bold"
+                  >
+                    {withdrawingCancel
+                      ? lang === 'bn' ? 'প্রত্যাহার হচ্ছে...' : 'Withdrawing...'
+                      : lang === 'bn' ? 'বাতিলের আবেদন প্রত্যাহার করুন' : 'Withdraw Cancellation Request'}
+                  </button>
+                </div>
+              );
+            })()
+          ) : (
+            <button
+              type="button"
+              onClick={() => setShowCancelSheet(true)}
+              className="w-full min-h-[42px] rounded-xl bg-rose-50/70 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900/70 text-rose-700 dark:text-rose-300 text-xs font-bold flex items-center justify-center gap-1.5"
+            >
+              <AlertTriangle className="w-3.5 h-3.5" />
+              {lang === 'bn' ? 'সদস্যপদ বাতিলের আবেদন (৩০ দিন নোটিশ)' : 'Request Membership Cancellation'}
+            </button>
+          )}
+        </div>
+      )}
 
       <button
         onClick={async () => {
@@ -747,6 +872,10 @@ export function ProfilePage({
       <ManualDepositSheet
         isOpen={showManualDeposit}
         onClose={() => setShowManualDeposit(false)}
+      />
+      <CancellationRequestSheet
+        isOpen={showCancelSheet}
+        onClose={() => setShowCancelSheet(false)}
       />
       </div>
     </div>

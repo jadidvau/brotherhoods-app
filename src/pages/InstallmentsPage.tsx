@@ -44,9 +44,10 @@ import {
 } from '../utils/format';
 import { formatFriendlyError } from '../utils/firestoreErrors';
 import { computeMemberInstallmentSummary } from '../utils/installmentUtils';
+import { calculateInstallmentLateFee } from '../utils/policyUtils';
 
 export function InstallmentsPage({ navigate }: { navigate: (r: AppRoute) => void }) {
-  const { firebaseUser, profile, isActiveMember, orgSettings, paymentSettings } = useAuth();
+  const { firebaseUser, profile, isActiveMember, orgSettings, paymentSettings, policySettings } = useAuth();
   const { lang, t } = useLanguage();
   const { showToast } = useToast();
 
@@ -148,18 +149,38 @@ export function InstallmentsPage({ navigate }: { navigate: (r: AppRoute) => void
     [schedule, override, records]
   );
 
+  const getMonthLateFee = (m: number, baseAmt: number) =>
+    calculateInstallmentLateFee(baseAmt, year, m, policySettings);
+
   // Determine payable months: strictly published due months, plus unset months ONLY if Admin enabled allowAdvancePayment and a rate exists
-  const getPayableInfo = (m: number): { selectable: boolean; amount: number; isAdvance: boolean } => {
+  const getPayableInfo = (m: number): { selectable: boolean; amount: number; baseAmount: number; lateFee: number; overdueMonths: number; isAdvance: boolean } => {
     const item = summary.months[m - 1];
-    if (!item) return { selectable: false, amount: 0, isAdvance: false };
+    if (!item) return { selectable: false, amount: 0, baseAmount: 0, lateFee: 0, overdueMonths: 0, isAdvance: false };
     if (item.status === 'due') {
-      return { selectable: true, amount: item.amount, isAdvance: false };
+      const lf = getMonthLateFee(m, item.amount);
+      return {
+        selectable: true,
+        amount: lf.totalPayable,
+        baseAmount: item.amount,
+        lateFee: lf.lateFee,
+        overdueMonths: lf.overdueMonths,
+        isAdvance: false,
+      };
     }
-    if (item.status === 'not_set' && summary.allowAdvancePayment && summary.latestActiveAmount > 0) {
-      return { selectable: true, amount: summary.latestActiveAmount, isAdvance: true };
+    if (item.status === 'not_set' && summary.allowAdvancePayment) {
+      const rate = summary.latestActiveAmount > 0 ? summary.latestActiveAmount : policySettings.monthlyInstallment;
+      return { selectable: true, amount: rate, baseAmount: rate, lateFee: 0, overdueMonths: 0, isAdvance: true };
     }
-    return { selectable: false, amount: 0, isAdvance: false };
+    return { selectable: false, amount: 0, baseAmount: 0, lateFee: 0, overdueMonths: 0, isAdvance: false };
   };
+
+  const totalPendingLateFee = useMemo(
+    () =>
+      summary.months
+        .filter((item) => item.status === 'due')
+        .reduce((sum, item) => sum + getMonthLateFee(item.month, item.amount).lateFee, 0),
+    [summary.months, year, policySettings]
+  );
 
   const canOpenPay =
     summary.dueCount > 0 || (summary.allowAdvancePayment && summary.latestActiveAmount > 0);
@@ -199,6 +220,19 @@ export function InstallmentsPage({ navigate }: { navigate: (r: AppRoute) => void
     () => selectedMonths.reduce((sum, m) => sum + (selectedMonthAmounts[String(m)] ?? 0), 0),
     [selectedMonths, selectedMonthAmounts]
   );
+
+  const selectedFeeBreakdown = useMemo(() => {
+    let baseSubtotal = 0;
+    let lateFeeTotal = 0;
+    let maxOverdueMonths = 0;
+    for (const m of selectedMonths) {
+      const info = getPayableInfo(m);
+      baseSubtotal += info.baseAmount;
+      lateFeeTotal += info.lateFee;
+      if (info.overdueMonths > maxOverdueMonths) maxOverdueMonths = info.overdueMonths;
+    }
+    return { baseSubtotal, lateFeeTotal, maxOverdueMonths };
+  }, [selectedMonths, summary, year, policySettings]);
 
   const charge = useMemo(() => {
     if (!paymentSettings || subtotal <= 0) return 0;
@@ -307,6 +341,9 @@ export function InstallmentsPage({ navigate }: { navigate: (r: AppRoute) => void
         monthAmounts: selectedMonthAmounts,
         ratePerMonth: avgRate,
         subtotal,
+        baseAmount: selectedFeeBreakdown.baseSubtotal,
+        lateFee: selectedFeeBreakdown.lateFeeTotal,
+        overdueMonths: selectedFeeBreakdown.maxOverdueMonths,
         charge,
         totalPayable,
         method,
@@ -320,8 +357,9 @@ export function InstallmentsPage({ navigate }: { navigate: (r: AppRoute) => void
       });
 
       await Promise.all(
-        selectedMonths.map((m) =>
-          setDoc(doc(firestore, 'installments', `${firebaseUser.uid}_${year}_${m}`), {
+        selectedMonths.map((m) => {
+          const info = getPayableInfo(m);
+          return setDoc(doc(firestore, 'installments', `${firebaseUser.uid}_${year}_${m}`), {
             id: `${firebaseUser.uid}_${year}_${m}`,
             uid: firebaseUser.uid,
             memberUid: firebaseUser.uid,
@@ -331,11 +369,14 @@ export function InstallmentsPage({ navigate }: { navigate: (r: AppRoute) => void
             month: m,
             billingMonth: `${year}-${String(m).padStart(2, '0')}`,
             amount: selectedMonthAmounts[String(m)] ?? avgRate,
+            baseAmount: info.baseAmount,
+            lateFee: info.lateFee,
+            overdueMonths: info.overdueMonths,
             status: 'pending',
             paymentId: paymentRef.id,
             updatedAt: serverTimestamp(),
-          })
-        )
+          });
+        })
       );
 
       showToast(t('paymentSubmitted'), 'success');
@@ -382,6 +423,20 @@ export function InstallmentsPage({ navigate }: { navigate: (r: AppRoute) => void
         </div>
       )}
 
+      {/* Rule 1 & 3 Quick Policy Banner */}
+      <button
+        type="button"
+        onClick={() => navigate('rules')}
+        className="w-full text-left rounded-2xl bg-amber-50/90 dark:bg-amber-950/35 border border-amber-300/70 dark:border-amber-800/60 px-3.5 py-2.5 flex items-center justify-between gap-2 text-[11px] text-amber-900 dark:text-amber-200"
+      >
+        <span className="font-semibold leading-snug">
+          {lang === 'bn'
+            ? `নিয়ম: মাসিক কিস্তি ৳${policySettings.monthlyInstallment} · মাসের শেষ দিনের পর প্রতি মাসে ${policySettings.lateFeePercent}% (৳${Math.round(policySettings.monthlyInstallment * policySettings.lateFeePercent / 100)}) জরিমানা`
+            : `Policy: ৳${policySettings.monthlyInstallment}/month · ${policySettings.lateFeePercent}% (৳${Math.round(policySettings.monthlyInstallment * policySettings.lateFeePercent / 100)}/mo) late fee past month-end`}
+        </span>
+        <span className="shrink-0 font-extrabold underline">{lang === 'bn' ? 'নিয়মাবলী' : 'Rules'}</span>
+      </button>
+
       {/* Summary Cards */}
       <div className="grid grid-cols-2 gap-3">
         <div className="rounded-2xl bg-emerald-royal-gradient text-white p-4 space-y-1 shadow-sm">
@@ -397,15 +452,19 @@ export function InstallmentsPage({ navigate }: { navigate: (r: AppRoute) => void
           <div className="text-xs text-slate-500 dark:text-slate-400">{t('totalDue')}</div>
           <div
             className={`text-xl font-bold tabular-nums ${
-              summary.totalDue > 0
+              summary.totalDue + totalPendingLateFee > 0
                 ? 'text-rose-700 dark:text-rose-400'
                 : 'text-slate-900 dark:text-slate-100'
             }`}
           >
-            {formatCurrency(summary.totalDue, currency, lang)}
+            {formatCurrency(summary.totalDue + totalPendingLateFee, currency, lang)}
           </div>
           <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-            {toLocalDigits(summary.dueCount, lang)} {t('dueCountLabel')}
+            {totalPendingLateFee > 0
+              ? lang === 'bn'
+                ? `জরিমানাসহ: ৳${totalPendingLateFee} ফাইন`
+                : `Incl. ৳${totalPendingLateFee} late fine`
+              : `${toLocalDigits(summary.dueCount, lang)} ${t('dueCountLabel')}`}
           </div>
         </div>
       </div>
@@ -491,6 +550,12 @@ export function InstallmentsPage({ navigate }: { navigate: (r: AppRoute) => void
                         • {t('customOverride')}
                       </span>
                     )}
+                  </div>
+                )}
+
+                {item.status === 'due' && payable.lateFee > 0 && (
+                  <div className="text-[9px] font-extrabold text-amber-800 dark:text-amber-300 leading-tight">
+                    +{formatCurrency(payable.lateFee, currency, lang)} ({payable.overdueMonths}m)
                   </div>
                 )}
 
@@ -776,9 +841,19 @@ export function InstallmentsPage({ navigate }: { navigate: (r: AppRoute) => void
                 {/* Calculation Breakdown */}
                 <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/70 p-4 space-y-1.5 text-xs tabular-nums">
                   <div className="flex justify-between text-slate-600 dark:text-slate-300">
-                    <span>{t('subtotal')} ({toLocalDigits(selectedMonths.length, lang)})</span>
-                    <span>{formatCurrency(subtotal, currency, lang)}</span>
+                    <span>{lang === 'bn' ? 'মূল কিস্তি' : 'Base Installment'} ({toLocalDigits(selectedMonths.length, lang)})</span>
+                    <span>{formatCurrency(selectedFeeBreakdown.baseSubtotal, currency, lang)}</span>
                   </div>
+                  {selectedFeeBreakdown.lateFeeTotal > 0 && (
+                    <div className="flex justify-between text-amber-700 dark:text-amber-300 font-semibold">
+                      <span>
+                        {lang === 'bn'
+                          ? `বিলম্ব জরিমানা (${policySettings.lateFeePercent}%/মাস)`
+                          : `Late Fee (${policySettings.lateFeePercent}%/mo)`}
+                      </span>
+                      <span>+{formatCurrency(selectedFeeBreakdown.lateFeeTotal, currency, lang)}</span>
+                    </div>
+                  )}
                   <div className="flex justify-between text-slate-600 dark:text-slate-300">
                     <span>{t('serviceCharge')}</span>
                     <span>{formatCurrency(charge, currency, lang)}</span>

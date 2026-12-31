@@ -18,6 +18,7 @@ import { useLanguage } from '../context/LanguageContext';
 import type { PaymentMethodId, PublicMember } from '../types';
 import { recordManualDeposit } from '../services/adminActions';
 import { getCurrentBillingMonth } from '../utils/loanUtils';
+import { calculateInstallmentLateFee } from '../utils/policyUtils';
 import { formatCurrency } from '../utils/format';
 
 interface ManualDepositSheetProps {
@@ -41,11 +42,12 @@ export const ManualDepositSheet: React.FC<ManualDepositSheetProps> = ({
   onSuccess,
   initialMemberUid,
 }) => {
-  const { firebaseUser, profile, isAdmin, orgSettings } = useAuth();
+  const { firebaseUser, profile, isAdmin, orgSettings, policySettings } = useAuth();
   const { lang } = useLanguage();
   const isSuperAdmin = profile?.role === 'super_admin';
   const org = orgSettings;
   const currency = orgSettings?.currency || '৳';
+  const defaultFee = policySettings.monthlyInstallment || org?.monthlyFee || 510;
 
   const [members, setMembers] = useState<PublicMember[]>([]);
   const [loadingMembers, setLoadingMembers] = useState(false);
@@ -53,11 +55,13 @@ export const ManualDepositSheet: React.FC<ManualDepositSheetProps> = ({
   const [selectedUid, setSelectedUid] = useState(initialMemberUid || '');
   const [dropdownOpen, setDropdownOpen] = useState(false);
 
-  const [amount, setAmount] = useState(org?.monthlyFee ? String(org.monthlyFee) : '');
+  const [amount, setAmount] = useState(String(defaultFee));
   const [method, setMethod] = useState<PaymentMethodId>('cash');
   const [billingMonth, setBillingMonth] = useState(getCurrentBillingMonth());
   const [date, setDate] = useState(() => new Date().toISOString().split('T')[0]);
   const [note, setNote] = useState('');
+  const [waiveLateFee, setWaiveLateFee] = useState(false);
+  const [waiveReason, setWaiveReason] = useState('');
 
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -68,7 +72,7 @@ export const ManualDepositSheet: React.FC<ManualDepositSheetProps> = ({
     setError(null);
     setReceiptNumber(null);
     if (initialMemberUid) setSelectedUid(initialMemberUid);
-    if (!amount && org?.monthlyFee) setAmount(String(org.monthlyFee));
+    if (!amount) setAmount(String(defaultFee));
 
     setLoadingMembers(true);
     const q = query(collection(db, 'public_members'), where('status', '==', 'active'));
@@ -113,6 +117,17 @@ export const ManualDepositSheet: React.FC<ManualDepositSheetProps> = ({
     );
   }, [members, searchTerm]);
 
+  const lateFeeInfo = useMemo(() => {
+    const [yStr, mStr] = billingMonth.split('-');
+    const y = Number.parseInt(yStr, 10) || new Date().getFullYear();
+    const m = Math.max(1, Math.min(12, Number.parseInt(mStr, 10) || new Date().getMonth() + 1));
+    const base = Math.max(0, Number(amount) || defaultFee);
+    return calculateInstallmentLateFee(base, y, m, policySettings);
+  }, [billingMonth, amount, defaultFee, policySettings]);
+
+  const appliedLateFee = lateFeeInfo.isOverdue && !waiveLateFee ? lateFeeInfo.lateFee : 0;
+  const totalWithLateFee = (Number(amount) || 0) + appliedLateFee;
+
   if (!isOpen) return null;
 
   const handleClose = () => {
@@ -130,7 +145,9 @@ export const ManualDepositSheet: React.FC<ManualDepositSheetProps> = ({
     setSelectedUid('');
     setSearchTerm('');
     setNote('');
-    setAmount(org?.monthlyFee ? String(org.monthlyFee) : '');
+    setAmount(String(defaultFee));
+    setWaiveLateFee(false);
+    setWaiveReason('');
     setDate(new Date().toISOString().split('T')[0]);
     setBillingMonth(getCurrentBillingMonth());
   };
@@ -167,7 +184,12 @@ export const ManualDepositSheet: React.FC<ManualDepositSheetProps> = ({
           fullName: selectedMember.fullName,
           memberId: selectedMember.memberId ?? null,
         },
-        amount: numAmount,
+        amount: totalWithLateFee,
+        baseAmount: numAmount,
+        lateFee: appliedLateFee,
+        overdueMonths: lateFeeInfo.overdueMonths,
+        lateFeeWaived: Boolean(lateFeeInfo.isOverdue && waiveLateFee),
+        lateFeeWaiveReason: lateFeeInfo.isOverdue && waiveLateFee ? waiveReason.trim() || 'Waived by officer' : null,
         method,
         billingMonth,
         date,
@@ -247,9 +269,27 @@ export const ManualDepositSheet: React.FC<ManualDepositSheetProps> = ({
                   <span className="text-slate-500 dark:text-slate-400">{lang === 'bn' ? 'রসিদ নং' : 'Receipt No.'}</span>
                   <span className="font-mono font-extrabold text-emerald-800 dark:text-emerald-300">{receiptNumber}</span>
                 </div>
+                {lateFeeInfo.isOverdue && (
+                  <>
+                    <div className="flex justify-between">
+                      <span className="text-slate-500 dark:text-slate-400">{lang === 'bn' ? 'মূল কিস্তি' : 'Base Amount'}</span>
+                      <span className="font-semibold tabular-nums">{formatCurrency(Number(amount), currency, lang)}</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-slate-500 dark:text-slate-400">
+                        {lang === 'bn' ? 'বিলম্ব জরিমানা' : 'Late Fee'}
+                      </span>
+                      <span className={`font-semibold tabular-nums ${waiveLateFee ? 'text-emerald-700 dark:text-emerald-400' : 'text-amber-700 dark:text-amber-400'}`}>
+                        {waiveLateFee
+                          ? (lang === 'bn' ? '৳০ (মওকুফ)' : '৳0 (Waived)')
+                          : formatCurrency(appliedLateFee, currency, lang)}
+                      </span>
+                    </div>
+                  </>
+                )}
                 <div className="flex justify-between">
-                  <span className="text-slate-500 dark:text-slate-400">{lang === 'bn' ? 'পরিমাণ' : 'Amount'}</span>
-                  <span className="font-extrabold">{formatCurrency(Number(amount), currency, lang)}</span>
+                  <span className="text-slate-500 dark:text-slate-400">{lang === 'bn' ? 'মোট পরিমাণ' : 'Total Amount'}</span>
+                  <span className="font-extrabold tabular-nums">{formatCurrency(totalWithLateFee, currency, lang)}</span>
                 </div>
                 <div className="flex justify-between">
                   <span className="text-slate-500 dark:text-slate-400">{lang === 'bn' ? 'মাধ্যম' : 'Method'}</span>
@@ -470,6 +510,47 @@ export const ManualDepositSheet: React.FC<ManualDepositSheetProps> = ({
                   />
                 </div>
               </div>
+
+              {/* Automatic Late Fee Enforcement (Rule 3) */}
+              {lateFeeInfo.isOverdue && (
+                <div className="bg-amber-50 dark:bg-amber-950/40 rounded-2xl border border-amber-300/80 dark:border-amber-800 p-4 space-y-2.5 text-xs">
+                  <div className="flex items-center justify-between gap-2 font-extrabold text-amber-900 dark:text-amber-200">
+                    <span>
+                      {lang === 'bn'
+                        ? `বিলম্ব জরিমানা (${policySettings.lateFeePercent}% × ${lateFeeInfo.overdueMonths} মাস)`
+                        : `Late Fee (${policySettings.lateFeePercent}% × ${lateFeeInfo.overdueMonths} mo)`}
+                    </span>
+                    <span className="tabular-nums">
+                      {waiveLateFee ? '৳0 (Waived)' : `৳${lateFeeInfo.lateFee}`}
+                    </span>
+                  </div>
+                  <div className="flex justify-between text-[11px] text-amber-800 dark:text-amber-300">
+                    <span>{lang === 'bn' ? 'মূল কিস্তি' : 'Base Amount'}</span>
+                    <span className="font-bold tabular-nums">৳{Number(amount) || 0}</span>
+                  </div>
+                  <div className="flex justify-between text-xs font-extrabold text-emerald-900 dark:text-emerald-200 border-t border-amber-300/50 dark:border-amber-800 pt-1.5">
+                    <span>{lang === 'bn' ? 'মোট প্রদেয়' : 'Total Payable'}</span>
+                    <span className="tabular-nums">৳{totalWithLateFee}</span>
+                  </div>
+                  <label className="flex items-center gap-2 pt-1 cursor-pointer font-semibold text-amber-900 dark:text-amber-200">
+                    <input
+                      type="checkbox"
+                      checked={waiveLateFee}
+                      onChange={(e) => setWaiveLateFee(e.target.checked)}
+                      className="w-4 h-4 accent-emerald-700 rounded"
+                    />
+                    <span>{lang === 'bn' ? 'জরিমানা মওকুফ করুন (Waive Fine)' : 'Waive late fee'}</span>
+                  </label>
+                  {waiveLateFee && (
+                    <input
+                      value={waiveReason}
+                      onChange={(e) => setWaiveReason(e.target.value)}
+                      placeholder={lang === 'bn' ? 'মওকুফের কারণ লিখুন...' : 'Reason for waiving late fee...'}
+                      className="w-full px-3 py-2 rounded-xl border border-amber-300 dark:border-amber-700 bg-white dark:bg-[#071510] text-xs"
+                    />
+                  )}
+                </div>
+              )}
 
               {/* Optional Note */}
               <div className="bg-white dark:bg-[#0d1f18] rounded-2xl border border-slate-200 dark:border-emerald-900/70 p-4 space-y-1.5">

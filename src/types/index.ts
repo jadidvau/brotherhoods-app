@@ -39,6 +39,11 @@ export interface UserProfile {
   designationBn?: string | null;
   memberId?: string | null;
   joiningDate?: string | null;
+  joinedAt?: unknown;
+  linkedOwnerPhone?: string | null;
+  accountGroupTag?: string | null;
+  rulesAcceptedVersion?: string | null;
+  rulesAcceptedAt?: unknown;
   location?: UserLocation | null;
   bloodDonation?: {
     available: boolean;
@@ -173,6 +178,11 @@ export interface InstallmentRecord {
   month: number;
   billingMonth?: string;
   amount: number;
+  baseAmount?: number;
+  lateFee?: number;
+  overdueMonths?: number;
+  lateFeeWaived?: boolean;
+  lateFeeWaiveReason?: string | null;
   status: 'paid' | 'pending';
   paymentId?: string;
   receiptNumber?: string;
@@ -197,6 +207,11 @@ export interface PaymentSubmission {
   monthAmounts?: Record<string, number>;
   ratePerMonth?: number;
   subtotal: number;
+  baseAmount?: number;
+  lateFee?: number;
+  overdueMonths?: number;
+  lateFeeWaived?: boolean;
+  lateFeeWaiveReason?: string | null;
   charge: number;
   totalPayable: number;
   method: PaymentMethodId;
@@ -495,6 +510,11 @@ export interface LoanRequest {
   disbursementTrxId?: string | null;
   disbursementNote?: string | null;
   disbursedAt?: unknown;
+  dueDate?: string | null;
+  overduePenalty?: number;
+  penaltyWaived?: boolean;
+  penaltyWaiveReason?: string | null;
+  penaltyWaivedBy?: string | null;
   rejectionReason?: string | null;
   paidAmount: number;
   remainingBalance: number;
@@ -528,6 +548,37 @@ export interface LoanInstallment {
   updatedAt?: unknown;
 }
 
+export interface PolicySettings {
+  monthlyInstallment: number;
+  lateFeePercent: number;
+  loanMinMonths: number;
+  loanPersonalLimitPercent: number;
+  loanOrgPoolLimitPercent: number;
+  loanRepayDays: number;
+  loanOverduePenaltyPercent: number;
+  cancellationNoticeDays: number;
+  updatedAt?: unknown;
+  updatedBy?: string;
+}
+
+export type CancellationStatus = 'notice_pending' | 'withdrawn' | 'cancelled';
+
+export interface CancellationRequest {
+  id?: string;
+  memberUid: string;
+  memberId?: string | null;
+  memberName: string;
+  reason: string;
+  requestedAt?: unknown;
+  effectiveDate: string; // YYYY-MM-DD (requestedAt + cancellationNoticeDays)
+  status: CancellationStatus;
+  finalizedBy?: string | null;
+  finalizedByName?: string | null;
+  finalizedAt?: unknown;
+  withdrawnAt?: unknown;
+  updatedAt?: unknown;
+}
+
 export type AppRoute =
   | 'splash'
   | 'home'
@@ -542,6 +593,7 @@ export type AppRoute =
   | 'members'
   | 'gallery'
   | 'about'
+  | 'rules'
   | 'developer'
   | 'ledger'
   | 'loans'

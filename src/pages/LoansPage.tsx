@@ -23,6 +23,7 @@ import {
   query,
   serverTimestamp,
   updateDoc,
+  where,
 } from 'firebase/firestore';
 import { db } from '../config/firebase';
 import { useAuth } from '../context/AuthContext';
@@ -32,11 +33,13 @@ import { EmptyState } from '../components/EmptyState';
 import { MembersOnlyGate } from '../components/MembersOnlyGate';
 import { CardSkeleton } from '../components/Skeletons';
 import { ManualLoanRepaymentSheet } from '../components/ManualLoanRepaymentSheet';
-import { approveLoanRepayment, disburseLoanWithSchedule } from '../services/adminActions';
+import { approveLoanRepayment, disburseLoanWithSchedule, waiveLoanPenalty } from '../services/adminActions';
 import { downloadPublicLoansSummaryPdf } from '../services/pdfService';
 import { sendPushNotification } from '../services/pushService';
 import type {
   AppRoute,
+  InstallmentRecord,
+  LedgerEntry,
   LoanInstallment,
   LoanPayoutMethod,
   LoanRequest,
@@ -49,6 +52,11 @@ import {
   getLoanStatusMeta,
   isLoanInstallmentOverdue,
 } from '../utils/loanUtils';
+import {
+  calculateLoanDueAndPenalty,
+  calculateLoanLimits,
+  getLoanEligibility,
+} from '../utils/policyUtils';
 
 const PAYOUT_METHODS: { id: LoanPayoutMethod; en: string; bn: string }[] = [
   { id: 'bkash', en: 'bKash', bn: 'বিকাশ' },
@@ -61,13 +69,15 @@ const PAYOUT_METHODS: { id: LoanPayoutMethod; en: string; bn: string }[] = [
 type LoanFilter = 'all' | 'mine' | 'pending' | 'active' | 'cleared';
 
 export function LoansPage({ navigate }: { navigate: (r: AppRoute) => void }) {
-  const { firebaseUser, profile, isAdmin, isFinanceOfficer, isActiveMember, orgSettings } = useAuth();
+  const { firebaseUser, profile, isAdmin, isFinanceOfficer, isActiveMember, orgSettings, policySettings } = useAuth();
   const { lang, t } = useLanguage();
   const { showToast } = useToast();
   const currency = orgSettings?.currency || '৳';
 
   const [loans, setLoans] = useState<LoanRequest[]>([]);
   const [installments, setInstallments] = useState<LoanInstallment[]>([]);
+  const [orgTotalDeposits, setOrgTotalDeposits] = useState(0);
+  const [myTotalDeposits, setMyTotalDeposits] = useState(0);
   const [loading, setLoading] = useState(true);
   const [filter, setFilter] = useState<LoanFilter>('all');
   const [expandedLoans, setExpandedLoans] = useState<Record<string, boolean>>({});
@@ -104,6 +114,11 @@ export function LoansPage({ navigate }: { navigate: (r: AppRoute) => void }) {
 
   const [manualRepayInst, setManualRepayInst] = useState<LoanInstallment | null>(null);
   const [verifyingInstId, setVerifyingInstId] = useState<string | null>(null);
+
+  // Admin waive overdue penalty modal state
+  const [waivingLoan, setWaivingLoan] = useState<LoanRequest | null>(null);
+  const [waiveReason, setWaiveReason] = useState('');
+  const [waiveBusy, setWaiveBusy] = useState(false);
 
   // Public Interest-Free Loan Transparency: all verified active members can read all loans & schedules
   useEffect(() => {
@@ -153,9 +168,44 @@ export function LoansPage({ navigate }: { navigate: (r: AppRoute) => void }) {
       }
     );
 
+    const unsubLedger = onSnapshot(
+      query(collection(firestore, 'ledger_entries'), limit(400)),
+      (snap) => {
+        let collected = 0;
+        snap.docs.forEach((d) => {
+          const e = d.data() as LedgerEntry;
+          if (e.type === 'income' && e.category !== 'Loan Repayment') {
+            collected += Number(e.amount || 0);
+          }
+        });
+        setOrgTotalDeposits(collected);
+      },
+      () => setOrgTotalDeposits(0)
+    );
+
+    const unsubMyDeposits = onSnapshot(
+      query(
+        collection(firestore, 'installments'),
+        where('uid', '==', firebaseUser.uid),
+        where('status', '==', 'paid'),
+        limit(300)
+      ),
+      (snap) => {
+        let mine = 0;
+        snap.docs.forEach((d) => {
+          const rec = d.data() as InstallmentRecord;
+          mine += Number(rec.baseAmount ?? rec.amount ?? 0);
+        });
+        setMyTotalDeposits(mine);
+      },
+      () => setMyTotalDeposits(0)
+    );
+
     return () => {
       unsubLoans();
       unsubInst();
+      unsubLedger();
+      unsubMyDeposits();
     };
   }, [firebaseUser?.uid, isActiveMember]);
 
@@ -185,6 +235,26 @@ export function LoansPage({ navigate }: { navigate: (r: AppRoute) => void }) {
       totalRepaid,
     };
   }, [loans]);
+
+  const eligibility = useMemo(
+    () =>
+      getLoanEligibility(
+        profile?.joinedAt || profile?.joiningDate || profile?.createdAt,
+        policySettings
+      ),
+    [profile?.joinedAt, profile?.joiningDate, profile?.createdAt, policySettings]
+  );
+
+  const limits = useMemo(
+    () =>
+      calculateLoanLimits({
+        memberDeposits: myTotalDeposits,
+        orgTotalDeposits,
+        activeUnpaidLoans: summary.totalActiveDue,
+        policy: policySettings,
+      }),
+    [myTotalDeposits, orgTotalDeposits, summary.totalActiveDue, policySettings]
+  );
 
   const filteredLoans = useMemo(() => {
     if (filter === 'mine') return loans.filter((l) => l.memberUid === firebaseUser?.uid);
@@ -223,17 +293,24 @@ export function LoansPage({ navigate }: { navigate: (r: AppRoute) => void }) {
     try {
       const res = await downloadPublicLoansSummaryPdf({
         org: orgSettings,
-        loans: loans.map((l) => ({
-          id: l.id || 'LOAN',
-          memberName: l.memberName,
-          memberId: l.memberId || '—',
-          amount: Number(l.amount || 0),
-          reason: l.reason || '',
-          durationMonths: l.durationMonths,
-          paidAmount: Number(l.paidAmount || 0),
-          remainingBalance: Number(l.remainingBalance || 0),
-          status: l.status,
-        })),
+        policy: policySettings,
+        loans: loans.map((l) => {
+          const dueInfo = calculateLoanDueAndPenalty(l, policySettings);
+          return {
+            id: l.id || 'LOAN',
+            memberName: l.memberName,
+            memberId: l.memberId || '—',
+            amount: Number(l.amount || 0),
+            reason: l.reason || '',
+            durationMonths: l.durationMonths,
+            paidAmount: Number(l.paidAmount || 0),
+            remainingBalance: Number(l.remainingBalance || 0),
+            status: l.status,
+            dueDate: dueInfo.dueDateStr || l.dueDate || undefined,
+            overduePenalty: dueInfo.penaltyAmount,
+            penaltyWaived: dueInfo.penaltyWaived,
+          };
+        }),
         installments: installments.map((inst) => ({
           loanId: inst.loanId,
           memberName: inst.memberName,
@@ -262,12 +339,34 @@ export function LoansPage({ navigate }: { navigate: (r: AppRoute) => void }) {
     if (!db || !firebaseUser?.uid || !profile) return;
     setFormError('');
 
+    if (!eligibility.eligible) {
+      setFormError(
+        lang === 'bn'
+          ? `ঋণের জন্য ন্যূনতম ${policySettings.loanMinMonths} মাস (${eligibility.daysRequired} দিন) সদস্যপদ থাকতে হবে। বাকি ${eligibility.daysRemaining} দিন।`
+          : `You must be a member for ${policySettings.loanMinMonths} months (${eligibility.daysRequired} days) to apply. ${eligibility.daysRemaining} days remaining.`
+      );
+      return;
+    }
+
     if (!Number.isFinite(numericAmount) || numericAmount < 100 || numericAmount > 500000) {
       setFormError(
         lang === 'bn'
           ? 'ঋণের পরিমাণ ১০০ থেকে ৫,০০,০০০ টাকার মধ্যে হতে হবে।'
           : 'Loan amount must be between 100 and 500,000.'
       );
+      return;
+    }
+
+    if (numericAmount > limits.allowedAmount) {
+      const capMsg =
+        limits.cappedBy === 'org_pool'
+          ? lang === 'bn'
+            ? `সংগঠনের মোট তহবিলের ${policySettings.loanOrgPoolLimitPercent}% ঋণ সীমা পূর্ণ। বর্তমানে সর্বোচ্চ ${formatCurrency(limits.allowedAmount, currency, lang)} আবেদন করা যাবে।`
+            : `Organization ${policySettings.loanOrgPoolLimitPercent}% pool limit reached. Max available: ${formatCurrency(limits.allowedAmount, currency, lang)}.`
+          : lang === 'bn'
+            ? `আপনার ব্যক্তিগত জমার ${policySettings.loanPersonalLimitPercent}% সীমা অনুযায়ী সর্বোচ্চ ${formatCurrency(limits.allowedAmount, currency, lang)} আবেদন করা যাবে।`
+            : `Your ${policySettings.loanPersonalLimitPercent}% personal deposit cap allows up to ${formatCurrency(limits.allowedAmount, currency, lang)}.`;
+      setFormError(capMsg);
       return;
     }
     if (!reason.trim()) {
@@ -393,6 +492,7 @@ export function LoansPage({ navigate }: { navigate: (r: AppRoute) => void }) {
         actorName: profile?.fullName || (isAdmin ? 'Admin' : 'Manager'),
         trxId: approveTrxId.trim() || undefined,
         note: approveNote.trim() || undefined,
+        repayDays: policySettings.loanRepayDays,
       });
       showToast(
         lang === 'bn'
@@ -455,6 +555,29 @@ export function LoansPage({ navigate }: { navigate: (r: AppRoute) => void }) {
       showToast(formatFriendlyError(err, lang), 'error');
     } finally {
       setVerifyingInstId(null);
+    }
+  };
+
+  const handleConfirmWaivePenalty = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!waivingLoan?.id || !firebaseUser || !isAdmin) return;
+    setWaiveBusy(true);
+    try {
+      await waiveLoanPenalty({
+        loanId: waivingLoan.id,
+        adminUid: firebaseUser.uid,
+        reason: waiveReason.trim() || 'Waived by Admin',
+      });
+      showToast(
+        lang === 'bn' ? 'বিলম্ব জরিমানা মওকুফ করা হয়েছে।' : 'Overdue loan penalty waived.',
+        'success'
+      );
+      setWaivingLoan(null);
+      setWaiveReason('');
+    } catch (err) {
+      showToast(formatFriendlyError(err, lang), 'error');
+    } finally {
+      setWaiveBusy(false);
     }
   };
 
@@ -588,6 +711,7 @@ export function LoansPage({ navigate }: { navigate: (r: AppRoute) => void }) {
                 loan.amount > 0
                   ? Math.min(100, Math.round((Number(loan.paidAmount || 0) / loan.amount) * 100))
                   : 0;
+              const dueInfo = calculateLoanDueAndPenalty(loan, policySettings);
 
               return (
                 <div
@@ -703,6 +827,64 @@ export function LoansPage({ navigate }: { navigate: (r: AppRoute) => void }) {
                           style={{ width: `${progressPct}%` }}
                         />
                       </div>
+
+                      {/* Rule 6: 45-Day Due Date Countdown & 10% Overdue Penalty */}
+                      {loan.status === 'disbursed' && dueInfo.dueDateStr && (
+                        <div
+                          className={`rounded-xl px-3 py-2 border text-[11px] flex flex-wrap items-center justify-between gap-2 ${
+                            dueInfo.isOverdue
+                              ? dueInfo.penaltyWaived
+                                ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-200'
+                                : 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200'
+                              : 'bg-emerald-50/70 dark:bg-emerald-950/35 border-emerald-200/80 dark:border-emerald-800/60 text-emerald-900 dark:text-emerald-200'
+                          }`}
+                        >
+                          <div className="space-y-0.5 min-w-0">
+                            <div className="font-bold flex items-center gap-1.5 flex-wrap">
+                              <Clock className="w-3.5 h-3.5 shrink-0" />
+                              {dueInfo.isOverdue ? (
+                                <span>
+                                  {lang === 'bn'
+                                    ? `মেয়াদোত্তীর্ণ (${toLocalDigits(dueInfo.daysOverdue, lang)} দিন বিলম্ব)`
+                                    : `Overdue (${dueInfo.daysOverdue}d late)`}
+                                </span>
+                              ) : (
+                                <span>
+                                  {lang === 'bn'
+                                    ? `${toLocalDigits(dueInfo.daysRemaining, lang)} দিন বাকি (${toLocalDigits(policySettings.loanRepayDays, lang)} দিনের মধ্যে পরিশোধ)`
+                                    : `${dueInfo.daysRemaining} days left (${policySettings.loanRepayDays}-day window)`}
+                                </span>
+                              )}
+                              {dueInfo.penaltyWaived && (
+                                <span className="px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-900/70 text-emerald-800 dark:text-emerald-200 text-[9px] font-extrabold">
+                                  {lang === 'bn' ? 'মওকুফকৃত' : 'Waived'}
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[10px] opacity-85 tabular-nums">
+                              {lang === 'bn' ? 'শেষ তারিখ:' : 'Due date:'} {dueInfo.dueDateStr}
+                              {dueInfo.isOverdue && !dueInfo.penaltyWaived && dueInfo.penaltyAmount > 0 && (
+                                <span className="font-extrabold ml-2">
+                                  · {lang === 'bn' ? `জরিমানা (${policySettings.loanOverduePenaltyPercent}%):` : `Penalty (${policySettings.loanOverduePenaltyPercent}%):`}{' '}
+                                  {formatCurrency(dueInfo.penaltyAmount, currency, lang)}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                          {isAdmin && dueInfo.isOverdue && !dueInfo.penaltyWaived && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setWaivingLoan(loan);
+                                setWaiveReason('');
+                              }}
+                              className="min-h-[28px] px-2.5 rounded-lg bg-white dark:bg-slate-900 border border-rose-300 dark:border-rose-700 text-rose-700 dark:text-rose-300 text-[10px] font-bold shrink-0"
+                            >
+                              {lang === 'bn' ? 'জরিমানা মওকুফ' : 'Waive Penalty'}
+                            </button>
+                          )}
+                        </div>
+                      )}
 
                       {loanInsts.length > 0 && loan.id && (
                         <div className="pt-1">
@@ -852,6 +1034,57 @@ export function LoansPage({ navigate }: { navigate: (r: AppRoute) => void }) {
               </button>
             </div>
 
+            {/* Rule 4: 3-Month Membership Eligibility Banner */}
+            {!eligibility.eligible ? (
+              <div className="rounded-2xl bg-rose-50 dark:bg-rose-950/45 border border-rose-200 dark:border-rose-800 p-3.5 text-xs text-rose-800 dark:text-rose-200 space-y-1">
+                <div className="font-extrabold flex items-center gap-1.5">
+                  <Clock className="w-4 h-4 shrink-0" />
+                  {lang === 'bn'
+                    ? `ঋণের জন্য অপেক্ষমাণ (${toLocalDigits(eligibility.daysRemaining, lang)} দিন বাকি)`
+                    : `Not yet eligible (${eligibility.daysRemaining} days remaining)`}
+                </div>
+                <p className="text-[11px] leading-snug opacity-90">
+                  {lang === 'bn'
+                    ? `নিয়ম অনুযায়ী ঋণের আবেদনের জন্য ন্যূনতম ${toLocalDigits(policySettings.loanMinMonths, lang)} মাস (${toLocalDigits(eligibility.daysRequired, lang)} দিন) সদস্যপদ থাকতে হবে।`
+                    : `Per Rule 4, members become eligible after ${policySettings.loanMinMonths} months (${eligibility.daysRequired} days) of membership.`}
+                </p>
+              </div>
+            ) : (
+              /* Rule 5: Dynamic 50% Personal / 80% Org Pool Cap Card */
+              <div className="rounded-2xl bg-emerald-50/80 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 p-3.5 space-y-2 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-extrabold text-emerald-950 dark:text-emerald-100">
+                    {lang === 'bn' ? 'সর্বোচ্চ ঋণ সীমা (স্বয়ংক্রিয়)' : 'Your Dynamic Loan Cap'}
+                  </span>
+                  <span className="text-sm font-extrabold text-emerald-800 dark:text-amber-300 tabular-nums">
+                    {formatCurrency(limits.allowedAmount, currency, lang)}
+                  </span>
+                </div>
+                <div className="w-full h-2 rounded-full bg-emerald-200/70 dark:bg-emerald-900 overflow-hidden">
+                  <div
+                    className={`h-full rounded-full transition-all ${
+                      numericAmount > limits.allowedAmount
+                        ? 'bg-rose-600'
+                        : 'bg-gradient-to-r from-emerald-700 to-amber-400'
+                    }`}
+                    style={{
+                      width: `${limits.allowedAmount > 0 ? Math.min(100, Math.round(((Number.isFinite(numericAmount) ? Math.max(0, numericAmount) : 0) / limits.allowedAmount) * 100)) : 100}%`,
+                    }}
+                  />
+                </div>
+                <div className="grid grid-cols-2 gap-2 text-[10px] text-emerald-900/85 dark:text-emerald-200/85 tabular-nums">
+                  <div>
+                    {lang === 'bn' ? `ব্যক্তিগত জমা (${policySettings.loanPersonalLimitPercent}%):` : `Personal (${policySettings.loanPersonalLimitPercent}%):`}{' '}
+                    <strong>{formatCurrency(limits.personalMax, currency, lang)}</strong>
+                  </div>
+                  <div className="text-right">
+                    {lang === 'bn' ? `তহবিল বাকি (${policySettings.loanOrgPoolLimitPercent}%):` : `Org pool (${policySettings.loanOrgPoolLimitPercent}%):`}{' '}
+                    <strong>{formatCurrency(limits.orgPoolRemaining, currency, lang)}</strong>
+                  </div>
+                </div>
+              </div>
+            )}
+
             <div className="space-y-1">
               <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
                 {lang === 'bn' ? 'ঋণের পরিমাণ (৳) *' : 'Loan Amount (৳) *'}
@@ -860,7 +1093,7 @@ export function LoansPage({ navigate }: { navigate: (r: AppRoute) => void }) {
                 required
                 type="number"
                 min="100"
-                max="500000"
+                max={limits.allowedAmount > 0 ? limits.allowedAmount : 500000}
                 step="1"
                 value={amount}
                 onChange={(e) => setAmount(e.target.value)}
@@ -971,7 +1204,7 @@ export function LoansPage({ navigate }: { navigate: (r: AppRoute) => void }) {
 
             <button
               type="submit"
-              disabled={submitting}
+              disabled={submitting || !eligibility.eligible || limits.allowedAmount <= 0 || numericAmount > limits.allowedAmount}
               className="w-full min-h-[48px] rounded-2xl bg-emerald-800 hover:bg-emerald-900 disabled:opacity-50 text-white text-sm font-semibold press-spring"
             >
               {submitting ? t('loading') : lang === 'bn' ? 'ঋণের আবেদন জমা দিন' : 'Submit Loan Request'}
@@ -1167,6 +1400,49 @@ export function LoansPage({ navigate }: { navigate: (r: AppRoute) => void }) {
               className="w-full min-h-[46px] rounded-2xl bg-rose-700 text-white text-sm font-bold"
             >
               {rejectBusy ? t('loading') : lang === 'bn' ? 'বাতিল নিশ্চিত করুন' : 'Confirm Reject'}
+            </button>
+          </form>
+        </div>
+      )}
+
+      {/* Admin Waive Overdue Penalty Modal */}
+      {waivingLoan && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-[80] flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-sm"
+          onClick={() => !waiveBusy && setWaivingLoan(null)}
+        >
+          <form
+            onSubmit={handleConfirmWaivePenalty}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-[440px] rounded-t-3xl sm:rounded-3xl bg-white dark:bg-slate-900 p-5 pb-safe space-y-3 animate-sheet-up border border-slate-200/70 dark:border-slate-800"
+          >
+            <div className="flex items-center justify-between">
+              <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
+                {lang === 'bn' ? 'বিলম্ব জরিমানা মওকুফ করুন' : 'Waive Overdue Loan Penalty'}
+              </h2>
+              <button type="button" onClick={() => setWaivingLoan(null)} className="p-1.5">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-xs text-slate-600 dark:text-slate-300">
+              {waivingLoan.memberName} · {lang === 'bn' ? 'বাকি:' : 'Due:'}{' '}
+              {formatCurrency(waivingLoan.remainingBalance || 0, currency, lang)}
+            </p>
+            <input
+              required
+              value={waiveReason}
+              onChange={(e) => setWaiveReason(e.target.value)}
+              placeholder={lang === 'bn' ? 'মওকুফের কারণ লিখুন...' : 'Reason for waiving penalty...'}
+              className="w-full min-h-[44px] px-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm"
+            />
+            <button
+              type="submit"
+              disabled={waiveBusy || !waiveReason.trim()}
+              className="w-full min-h-[46px] rounded-2xl bg-emerald-800 disabled:opacity-50 text-white text-sm font-bold"
+            >
+              {waiveBusy ? t('loading') : lang === 'bn' ? 'মওকুফ নিশ্চিত করুন' : 'Confirm Waiver'}
             </button>
           </form>
         </div>

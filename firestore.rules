@@ -147,6 +147,35 @@ service cloud.firestore {
       return data.keys().hasOnly(['bkash', 'nagad', 'rocket', 'bank', 'cash', 'updatedAt', 'updatedBy']);
     }
 
+    function isValidPolicySettings(data) {
+      return data.keys().hasAll([
+          'monthlyInstallment', 'lateFeePercent', 'loanMinMonths',
+          'loanPersonalLimitPercent', 'loanOrgPoolLimitPercent',
+          'loanRepayDays', 'loanOverduePenaltyPercent', 'cancellationNoticeDays'
+        ])
+        && data.monthlyInstallment is number && data.monthlyInstallment >= 1 && data.monthlyInstallment <= 1000000
+        && data.lateFeePercent is number && data.lateFeePercent >= 0 && data.lateFeePercent <= 100
+        && data.loanMinMonths is number && data.loanMinMonths >= 0 && data.loanMinMonths <= 60
+        && data.loanPersonalLimitPercent is number && data.loanPersonalLimitPercent >= 1 && data.loanPersonalLimitPercent <= 100
+        && data.loanOrgPoolLimitPercent is number && data.loanOrgPoolLimitPercent >= 1 && data.loanOrgPoolLimitPercent <= 100
+        && data.loanRepayDays is number && data.loanRepayDays >= 1 && data.loanRepayDays <= 3650
+        && data.loanOverduePenaltyPercent is number && data.loanOverduePenaltyPercent >= 0 && data.loanOverduePenaltyPercent <= 100
+        && data.cancellationNoticeDays is number && data.cancellationNoticeDays >= 1 && data.cancellationNoticeDays <= 365
+        && isOptStr(data, 'updatedBy', 128);
+    }
+
+    function isValidCancellationRequest(data) {
+      return data.keys().hasAll(['memberUid', 'memberName', 'reason', 'effectiveDate', 'status'])
+        && isStr(data.memberUid, 128)
+        && isStr(data.memberName, 120) && data.memberName.size() > 0
+        && isStr(data.reason, 1000) && data.reason.size() > 0
+        && isStr(data.effectiveDate, 20)
+        && data.status in ['notice_pending', 'withdrawn', 'cancelled']
+        && isOptStr(data, 'memberId', 40)
+        && isOptStr(data, 'finalizedBy', 128)
+        && isOptStr(data, 'finalizedByName', 120);
+    }
+
     function isValidConsent(data) {
       return data is map
         && data.keys().hasAll(['accepted', 'version', 'acceptedAt', 'language', 'fullName', 'phone'])
@@ -177,6 +206,9 @@ service cloud.firestore {
         && isOptStr(data, 'designationBn', 100)
         && isOptStr(data, 'memberId', 40)
         && isOptStr(data, 'joiningDate', 40)
+        && isOptStr(data, 'linkedOwnerPhone', 32)
+        && isOptStr(data, 'accountGroupTag', 64)
+        && isOptStr(data, 'rulesAcceptedVersion', 24)
         && isOptStr(data, 'fcmToken', 300);
     }
 
@@ -221,6 +253,11 @@ service cloud.firestore {
         && isOptStr(data, 'date', 30)
         && isOptStr(data, 'recordedBy', 128)
         && isOptStr(data, 'recordedByRole', 32)
+        && isOptStr(data, 'lateFeeWaiveReason', 300)
+        && (!('baseAmount' in data) || (data.baseAmount is number && data.baseAmount >= 0))
+        && (!('lateFee' in data) || (data.lateFee is number && data.lateFee >= 0))
+        && (!('overdueMonths' in data) || (data.overdueMonths is number && data.overdueMonths >= 0))
+        && (!('lateFeeWaived' in data) || data.lateFeeWaived is bool)
         && (!('isManualEntry' in data) || data.isManualEntry is bool);
     }
 
@@ -259,6 +296,11 @@ service cloud.firestore {
         && isOptStr(data, 'note', 500)
         && isOptStr(data, 'recordedBy', 128)
         && isOptStr(data, 'recordedByRole', 32)
+        && isOptStr(data, 'lateFeeWaiveReason', 300)
+        && (!('baseAmount' in data) || (data.baseAmount is number && data.baseAmount >= 0))
+        && (!('lateFee' in data) || (data.lateFee is number && data.lateFee >= 0))
+        && (!('overdueMonths' in data) || (data.overdueMonths is number && data.overdueMonths >= 0))
+        && (!('lateFeeWaived' in data) || data.lateFeeWaived is bool)
         && (!('isManualEntry' in data) || data.isManualEntry is bool);
     }
 
@@ -405,6 +447,11 @@ service cloud.firestore {
         && isOptStr(data, 'disbursementTrxId', 120)
         && isOptStr(data, 'disbursementNote', 500)
         && isOptStr(data, 'rejectionReason', 500)
+        && isOptStr(data, 'dueDate', 30)
+        && isOptStr(data, 'penaltyWaiveReason', 300)
+        && isOptStr(data, 'penaltyWaivedBy', 128)
+        && (!('overduePenalty' in data) || (data.overduePenalty is number && data.overduePenalty >= 0))
+        && (!('penaltyWaived' in data) || data.penaltyWaived is bool)
         && (!('paidAmount' in data) || (data.paidAmount is number && data.paidAmount >= 0))
         && (!('remainingBalance' in data) || (data.remainingBalance is number && data.remainingBalance >= 0))
         && (!('totalInstallments' in data) || (data.totalInstallments is number && data.totalInstallments >= 1 && data.totalInstallments <= 6))
@@ -476,6 +523,13 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    match /settings/policy {
+      allow get: if true;
+      allow list: if false;
+      allow create, update: if isAdmin() && isValidPolicySettings(incoming());
+      allow delete: if false;
+    }
+
     match /settings/counters {
       allow get: if isFinanceOfficer();
       allow list: if false;
@@ -541,7 +595,8 @@ service cloud.firestore {
           incoming().diff(existing()).affectedKeys().hasOnly([
             'fullName', 'fatherName', 'mobile', 'bloodGroup',
             'presentAddress', 'permanentAddress', 'bio', 'photoUrl',
-            'location', 'bloodDonation', 'preferences', 'fcmToken', 'updatedAt'
+            'location', 'bloodDonation', 'preferences', 'fcmToken',
+            'rulesAcceptedVersion', 'rulesAcceptedAt', 'updatedAt'
           ])
         )
       );
@@ -817,7 +872,14 @@ service cloud.firestore {
       allow list: if isAdmin() ||
         (isActiveMember() && resource.data.targetUid == 'all') ||
         (isSignedIn() && resource.data.targetUid == request.auth.uid);
-      allow create: if isValidId(notifId) && isFinanceOfficer() && isValidNotification(incoming());
+      allow create: if isValidId(notifId) && isValidNotification(incoming()) && (
+        isFinanceOfficer() ||
+        (
+          isActiveMember() &&
+          incoming().targetUid == 'all' &&
+          incoming().category == 'cancellation'
+        )
+      );
       allow update: if isValidId(notifId) && isSignedIn() && isValidNotification(incoming()) && (
         isAdmin() ||
         (
@@ -877,6 +939,30 @@ service cloud.firestore {
         )
       );
       allow delete: if isValidId(instId) && isAdmin();
+    }
+
+    // ------------------------------------------------------------------
+    // 30-Day Membership Cancellation Notice Requests (Rule 2 — Public to Members)
+    // ------------------------------------------------------------------
+    match /cancellation_requests/{reqId} {
+      allow get: if isValidId(reqId) && isActiveMember();
+      allow list: if isActiveMember();
+      allow create: if isValidId(reqId) && isActiveMember() && isValidCancellationRequest(incoming())
+        && incoming().memberUid == request.auth.uid
+        && incoming().status == 'notice_pending';
+      allow update: if isValidId(reqId) && isValidCancellationRequest(incoming()) && (
+        (
+          isActiveMember() &&
+          existing().memberUid == request.auth.uid &&
+          existing().status == 'notice_pending' &&
+          incoming().status == 'withdrawn' &&
+          incoming().memberUid == existing().memberUid &&
+          incoming().effectiveDate == existing().effectiveDate &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'withdrawnAt', 'updatedAt'])
+        ) ||
+        isAdmin()
+      );
+      allow delete: if isValidId(reqId) && isAdmin();
     }
   }
 }

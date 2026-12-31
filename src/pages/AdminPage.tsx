@@ -38,6 +38,7 @@ import {
 } from 'firebase/firestore';
 import { db } from '../config/firebase';
 import { APP_VERSION_CODE, APP_VERSION_NAME } from '../config/appVersion';
+import { RULES_VERSION } from '../constants/policy';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import { useToast } from '../context/ToastContext';
@@ -51,13 +52,16 @@ import {
   approveMemberAndJoinGroup,
   approvePaymentWithReceipt,
   disburseLoanWithSchedule,
+  finalizeMembershipCancellation,
   recordCashInstallment,
   updateMemberManagerRole,
+  waiveLoanPenalty,
 } from '../services/adminActions';
 import { sendPushNotification } from '../services/pushService';
 import { safeFileName, uploadFileToStorage } from '../services/storageService';
 import type {
   AppRoute,
+  CancellationRequest,
   DirectoryContact,
   EventItem,
   InstallmentMonthRule,
@@ -68,6 +72,7 @@ import type {
   NoticeItem,
   PaymentMethodsSettings,
   PaymentSubmission,
+  PolicySettings,
   UserProfile,
   UserRole,
 } from '../types';
@@ -81,6 +86,7 @@ import {
 } from '../utils/format';
 import { formatFriendlyError } from '../utils/firestoreErrors';
 import { formatBillingMonth } from '../utils/loanUtils';
+import { calculateLoanDueAndPenalty, getCancellationCountdown } from '../utils/policyUtils';
 
 type AdminTab = 'overview' | 'schedule' | 'members' | 'payments' | 'loans' | 'settings' | 'content';
 
@@ -97,7 +103,7 @@ function addHoursToLocal(hours: number): string {
 }
 
 export function AdminPage({ navigate }: { navigate: (r: AppRoute) => void }) {
-  const { firebaseUser, profile, isAdmin, isManager, isFinanceOfficer, orgSettings, paymentSettings, refreshSettings } = useAuth();
+  const { firebaseUser, profile, isAdmin, isManager, isFinanceOfficer, orgSettings, paymentSettings, policySettings, refreshSettings } = useAuth();
   const { lang, t } = useLanguage();
   const { showToast } = useToast();
   const isManagerOnly = isManager && !isAdmin;
@@ -111,11 +117,17 @@ export function AdminPage({ navigate }: { navigate: (r: AppRoute) => void }) {
   const [contacts, setContacts] = useState<DirectoryContact[]>([]);
   const [loans, setLoans] = useState<LoanRequest[]>([]);
   const [allLoanInstallments, setAllLoanInstallments] = useState<LoanInstallment[]>([]);
+  const [cancellationRequests, setCancellationRequests] = useState<CancellationRequest[]>([]);
+  const [finalizingReqId, setFinalizingReqId] = useState<string | null>(null);
   const [activePollsCount, setActivePollsCount] = useState(0);
   const [netBalance, setNetBalance] = useState(0);
   const [showManualDeposit, setShowManualDeposit] = useState(false);
   const [manualRepayInst, setManualRepayInst] = useState<LoanInstallment | null>(null);
   const [togglingManagerUid, setTogglingManagerUid] = useState<string | null>(null);
+  const [waivingLoan, setWaivingLoan] = useState<LoanRequest | null>(null);
+  const [waiveReason, setWaiveReason] = useState('');
+  const [waiveBusy, setWaiveBusy] = useState(false);
+  const [policyForm, setPolicyForm] = useState<PolicySettings>(policySettings);
 
   // Confirm Dialog state
   const [confirmState, setConfirmState] = useState<{
@@ -221,7 +233,7 @@ export function AdminPage({ navigate }: { navigate: (r: AppRoute) => void }) {
 
   // Admin "Push Update Alert to All Members" state
   const [updateAlertNotes, setUpdateAlertNotes] = useState(
-    'Auto-update fix, Messenger-style Sent/Delivered/Seen receipts, Public 0% Loans, Manual Cash Entry, Manager Role & OneSignal push.'
+    'New Rules & Policy System (নিয়মাবলী): ৳510 monthly fee, 10% late fee, 30-day cancellation notice, 3-month loan eligibility, 50%/80% loan caps, 45-day repayment window, Multi-ID support & updated PDFs.'
   );
   const [updateAlertForce, setUpdateAlertForce] = useState(true);
   const [pushingUpdateAlert, setPushingUpdateAlert] = useState(false);
@@ -283,7 +295,12 @@ export function AdminPage({ navigate }: { navigate: (r: AppRoute) => void }) {
         }, () => {}),
         onSnapshot(query(collection(firestore, 'directory'), limit(50)), (s) => {
           setContacts(s.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<DirectoryContact, 'id'>) })));
-        }, () => {})
+        }, () => {}),
+        onSnapshot(query(collection(firestore, 'cancellation_requests'), limit(100)), (s) => {
+          const list = s.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<CancellationRequest, 'id'>) }));
+          list.sort((a, b) => (b.effectiveDate || '').localeCompare(a.effectiveDate || ''));
+          setCancellationRequests(list);
+        }, () => setCancellationRequests([]))
       );
 
       void (async () => {
@@ -370,6 +387,10 @@ export function AdminPage({ navigate }: { navigate: (r: AppRoute) => void }) {
     if (!paymentSettings) return;
     setGw(paymentSettings);
   }, [paymentSettings]);
+
+  useEffect(() => {
+    setPolicyForm(policySettings);
+  }, [policySettings]);
 
   const activeUsers = useMemo(() => users.filter((u) => u.status === 'active'), [users]);
   const pendingUsers = useMemo(() => users.filter((u) => u.status === 'pending'), [users]);
@@ -766,6 +787,7 @@ export function AdminPage({ navigate }: { navigate: (r: AppRoute) => void }) {
         actorName: profile?.fullName || (isAdmin ? 'Admin' : 'Manager'),
         trxId: disburseTrxId,
         note: disburseNote,
+        repayDays: policySettings.loanRepayDays,
       });
       showToast(
         lang === 'bn' ? 'ঋণ অনুমোদিত ও বিতরণ নিশ্চিত, কিস্তি তৈরি হয়েছে।' : 'Loan approved, disbursed & installments generated.',
@@ -927,6 +949,81 @@ export function AdminPage({ navigate }: { navigate: (r: AppRoute) => void }) {
       showToast(formatFriendlyError(err, lang), 'error');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const savePolicySettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!db || !isAdmin) return;
+    setSaving(true);
+    try {
+      await setDoc(
+        doc(db, 'settings', 'policy'),
+        {
+          monthlyInstallment: Math.max(1, Number(policyForm.monthlyInstallment) || 510),
+          lateFeePercent: Math.max(0, Number(policyForm.lateFeePercent) || 0),
+          loanMinMonths: Math.max(0, Number(policyForm.loanMinMonths) || 0),
+          loanPersonalLimitPercent: Math.min(100, Math.max(1, Number(policyForm.loanPersonalLimitPercent) || 50)),
+          loanOrgPoolLimitPercent: Math.min(100, Math.max(1, Number(policyForm.loanOrgPoolLimitPercent) || 80)),
+          loanRepayDays: Math.max(1, Number(policyForm.loanRepayDays) || 45),
+          loanOverduePenaltyPercent: Math.max(0, Number(policyForm.loanOverduePenaltyPercent) || 0),
+          cancellationNoticeDays: Math.max(1, Number(policyForm.cancellationNoticeDays) || 30),
+          updatedAt: serverTimestamp(),
+          updatedBy: firebaseUser.uid,
+        },
+        { merge: true }
+      );
+      showToast(
+        lang === 'bn' ? 'নিয়মাবলী ও নীতিমালা সংরক্ষিত হয়েছে।' : 'Rules & policy settings saved.',
+        'success'
+      );
+    } catch (err) {
+      showToast(formatFriendlyError(err, lang), 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleFinalizeCancellation = async (req: CancellationRequest) => {
+    if (!req.id || !isAdmin) return;
+    setFinalizingReqId(req.id);
+    try {
+      await finalizeMembershipCancellation({
+        request: req,
+        adminUid: firebaseUser.uid,
+        adminName: profile?.fullName || 'Admin',
+      });
+      showToast(
+        lang === 'bn' ? `${req.memberName}-এর সদস্যপদ বাতিল চূড়ান্ত হয়েছে।` : `Cancellation finalized for ${req.memberName}.`,
+        'success'
+      );
+    } catch (err) {
+      showToast(formatFriendlyError(err, lang), 'error');
+    } finally {
+      setFinalizingReqId(null);
+    }
+  };
+
+  const handleConfirmWaivePenalty = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!waivingLoan?.id || !isAdmin) return;
+    setWaiveBusy(true);
+    try {
+      await waiveLoanPenalty({
+        loanId: waivingLoan.id,
+        adminUid: firebaseUser.uid,
+        reason: waiveReason.trim() || 'Waived by Admin',
+      });
+      showToast(
+        lang === 'bn' ? 'বিলম্ব জরিমানা মওকুফ করা হয়েছে।' : 'Overdue loan penalty waived.',
+        'success'
+      );
+      setWaivingLoan(null);
+      setWaiveReason('');
+    } catch (err) {
+      showToast(formatFriendlyError(err, lang), 'error');
+    } finally {
+      setWaiveBusy(false);
     }
   };
 
@@ -1761,16 +1858,27 @@ export function AdminPage({ navigate }: { navigate: (r: AppRoute) => void }) {
                   <div key={u.uid} className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3.5 space-y-2.5">
                     <div className="flex items-center justify-between gap-2">
                       <div className="min-w-0">
-                        <div className="flex items-center gap-1.5 min-w-0">
+                        <div className="flex items-center gap-1.5 flex-wrap min-w-0">
                           <span className="text-sm font-bold truncate">{u.fullName}</span>
                           {isTargetManager && (
                             <span className="px-1.5 py-0.5 rounded-full bg-amber-100 dark:bg-amber-950/70 border border-amber-400/70 text-amber-900 dark:text-amber-300 text-[9px] font-extrabold uppercase shrink-0">
                               Manager
                             </span>
                           )}
+                          {u.rulesAcceptedVersion === RULES_VERSION && (
+                            <span className="px-1.5 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950/70 text-emerald-800 dark:text-emerald-300 text-[9px] font-bold shrink-0">
+                              Rules v{RULES_VERSION} ✓
+                            </span>
+                          )}
+                          {u.accountGroupTag && (
+                            <span className="px-1.5 py-0.5 rounded-full bg-sky-100 dark:bg-sky-950/70 text-sky-800 dark:text-sky-300 text-[9px] font-bold shrink-0">
+                              {u.accountGroupTag}
+                            </span>
+                          )}
                         </div>
                         <div className="text-[11px] text-slate-500 font-mono-data truncate">
                           {u.memberId || '—'} · {u.designation || u.role}
+                          {u.linkedOwnerPhone ? ` · Linked: ${u.linkedOwnerPhone}` : ''}
                         </div>
                       </div>
                       <div className="flex gap-1.5 shrink-0">
@@ -1818,6 +1926,74 @@ export function AdminPage({ navigate }: { navigate: (r: AppRoute) => void }) {
               })
             )}
           </section>
+
+          {/* Rule 2: Cancellation Requests Panel (30-Day Notice Enforcement) */}
+          {cancellationRequests.length > 0 && (
+            <section className="space-y-2.5 pt-2">
+              <h2 className="text-xs font-bold text-rose-700 dark:text-rose-300">
+                {lang === 'bn' ? 'সদস্যপদ বাতিলের আবেদন (৩০ দিনের নোটিশ)' : 'Cancellation Requests (30-Day Notice)'}
+              </h2>
+              {cancellationRequests.map((req) => {
+                const cd = getCancellationCountdown(req.effectiveDate);
+                const isPending = req.status === 'notice_pending';
+                return (
+                  <div
+                    key={req.id}
+                    className="rounded-2xl bg-white dark:bg-slate-900 border border-rose-200 dark:border-rose-800/70 p-3.5 space-y-2"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate">
+                          {req.memberName} ({req.memberId || '—'})
+                        </div>
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                          {lang === 'bn' ? 'কার্যকর তারিখ:' : 'Effective:'} {cd.effectiveDateStr}
+                          {req.reason ? ` · ${req.reason}` : ''}
+                        </div>
+                      </div>
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${
+                          req.status === 'cancelled'
+                            ? 'bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
+                            : req.status === 'withdrawn'
+                              ? 'bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300'
+                              : cd.isReadyToFinalize
+                                ? 'bg-rose-100 dark:bg-rose-950 text-rose-800 dark:text-rose-300'
+                                : 'bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300'
+                        }`}
+                      >
+                        {req.status === 'cancelled'
+                          ? lang === 'bn' ? 'বাতিলকৃত' : 'Cancelled'
+                          : req.status === 'withdrawn'
+                            ? lang === 'bn' ? 'প্রত্যাহারকৃত' : 'Withdrawn'
+                            : cd.isReadyToFinalize
+                              ? lang === 'bn' ? 'চূড়ান্ত করা যাবে' : 'Ready'
+                              : lang === 'bn'
+                                ? `${toLocalDigits(cd.daysRemaining, lang)} দিন বাকি`
+                                : `${cd.daysRemaining}d left`}
+                      </span>
+                    </div>
+                    {isPending && (
+                      <button
+                        type="button"
+                        disabled={!cd.isReadyToFinalize || finalizingReqId === req.id}
+                        onClick={() => void handleFinalizeCancellation(req)}
+                        className="w-full min-h-[36px] rounded-xl bg-rose-700 hover:bg-rose-800 disabled:opacity-45 disabled:cursor-not-allowed text-white text-[11px] font-bold"
+                      >
+                        {finalizingReqId === req.id
+                          ? t('loading')
+                          : cd.isReadyToFinalize
+                            ? lang === 'bn' ? 'সদস্যপদ বাতিল চূড়ান্ত করুন' : 'Finalize Cancellation'
+                            : lang === 'bn'
+                              ? `নোটিশ মেয়াদ চলছে (${toLocalDigits(cd.daysRemaining, lang)} দিন বাকি)`
+                              : `Notice Period Active (${cd.daysRemaining} days left)`}
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </section>
+          )}
         </div>
       )}
 
@@ -2013,6 +2189,7 @@ export function AdminPage({ navigate }: { navigate: (r: AppRoute) => void }) {
                   const unpaidInsts = allLoanInstallments.filter(
                     (i) => i.loanId === l.id && i.status === 'unpaid'
                   );
+                  const dueInfo = calculateLoanDueAndPenalty(l, policySettings);
                   return (
                     <div key={l.id} className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3.5 space-y-2.5">
                       <div className="flex items-center justify-between gap-2">
@@ -2021,14 +2198,39 @@ export function AdminPage({ navigate }: { navigate: (r: AppRoute) => void }) {
                           <div className="text-[11px] text-slate-500 tabular-nums">
                             {lang === 'bn' ? 'বাকি' : 'Due'}: {formatCurrency(l.remainingBalance || 0, currency, lang)} · {toLocalDigits(l.paidInstallments || 0, lang)}/{toLocalDigits(l.totalInstallments || l.durationMonths, lang)} · 0% Int.
                           </div>
+                          {l.status === 'disbursed' && dueInfo.dueDateStr && (
+                            <div className={`text-[10px] font-semibold mt-0.5 ${dueInfo.isOverdue ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-700 dark:text-emerald-400'}`}>
+                              {dueInfo.isOverdue
+                                ? lang === 'bn'
+                                  ? `মেয়াদোত্তীর্ণ (${dueInfo.dueDateStr}) · জরিমানা: ${dueInfo.penaltyWaived ? 'মওকুফ' : formatCurrency(dueInfo.penaltyAmount, currency, lang)}`
+                                  : `Overdue (${dueInfo.dueDateStr}) · Penalty: ${dueInfo.penaltyWaived ? 'Waived' : formatCurrency(dueInfo.penaltyAmount, currency, lang)}`
+                                : lang === 'bn'
+                                  ? `শেষ তারিখ: ${dueInfo.dueDateStr} (${toLocalDigits(dueInfo.daysRemaining, lang)} দিন বাকি)`
+                                  : `Due: ${dueInfo.dueDateStr} (${dueInfo.daysRemaining}d left)`}
+                            </div>
+                          )}
                         </div>
-                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${
-                          l.status === 'completed'
-                            ? 'bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300'
-                            : 'bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300'
-                        }`}>
-                          {l.status === 'completed' ? (lang === 'bn' ? 'Cleared (পরিশোধিত)' : 'Cleared') : (lang === 'bn' ? 'Active Due (বাকি)' : 'Active Due')}
-                        </span>
+                        <div className="flex flex-col items-end gap-1 shrink-0">
+                          <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${
+                            l.status === 'completed'
+                              ? 'bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300'
+                              : 'bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300'
+                          }`}>
+                            {l.status === 'completed' ? (lang === 'bn' ? 'Cleared (পরিশোধিত)' : 'Cleared') : (lang === 'bn' ? 'Active Due (বাকি)' : 'Active Due')}
+                          </span>
+                          {isAdmin && l.status === 'disbursed' && dueInfo.isOverdue && !dueInfo.penaltyWaived && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setWaivingLoan(l);
+                                setWaiveReason('');
+                              }}
+                              className="px-2 py-0.5 rounded-md border border-rose-300 dark:border-rose-700 text-rose-700 dark:text-rose-300 text-[9px] font-bold"
+                            >
+                              {lang === 'bn' ? 'জরিমানা মওকুফ' : 'Waive Penalty'}
+                            </button>
+                          )}
+                        </div>
                       </div>
                       {unpaidInsts.length > 0 && (
                         <div className="space-y-1.5 pt-1 border-t border-slate-100 dark:border-slate-800">
@@ -2059,6 +2261,130 @@ export function AdminPage({ navigate }: { navigate: (r: AppRoute) => void }) {
       {/* SETTINGS */}
       {tab === 'settings' && (
         <div className="space-y-6">
+          {/* Rules & Policy Parameters Editor (Admin / Super Admin) */}
+          {isAdmin && (
+            <form onSubmit={savePolicySettings} className="rounded-2xl bg-white dark:bg-slate-900 border border-amber-300/70 dark:border-amber-700/60 p-4 space-y-3">
+              <h2 className="text-sm font-bold flex items-center gap-2 text-emerald-900 dark:text-amber-300">
+                <SlidersHorizontal className="w-4 h-4 text-amber-500" />
+                {lang === 'bn' ? 'নিয়মাবলী ও নীতিমালা প্যারামিটার' : 'Rules & Policy Parameters'}
+              </h2>
+              <div className="grid grid-cols-2 gap-2.5 text-xs">
+                <label className="space-y-1">
+                  <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                    {lang === 'bn' ? 'মাসিক কিস্তি (৳)' : 'Monthly Fee (৳)'}
+                  </span>
+                  <input
+                    type="number"
+                    min="1"
+                    value={policyForm.monthlyInstallment}
+                    onChange={(e) => setPolicyForm({ ...policyForm, monthlyInstallment: Number(e.target.value) })}
+                    className="w-full min-h-[40px] px-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 tabular-nums"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                    {lang === 'bn' ? 'কিস্তি বিলম্ব জরিমানা (%)' : 'Late Fee (% / mo)'}
+                  </span>
+                  <input
+                    type="number"
+                    min="0"
+                    max="100"
+                    step="0.5"
+                    value={policyForm.lateFeePercent}
+                    onChange={(e) => setPolicyForm({ ...policyForm, lateFeePercent: Number(e.target.value) })}
+                    className="w-full min-h-[40px] px-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 tabular-nums"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                    {lang === 'bn' ? 'ঋণের ন্যূনতম মেয়াদ (মাস)' : 'Loan Min Months'}
+                  </span>
+                  <input
+                    type="number"
+                    min="0"
+                    max="60"
+                    value={policyForm.loanMinMonths}
+                    onChange={(e) => setPolicyForm({ ...policyForm, loanMinMonths: Number(e.target.value) })}
+                    className="w-full min-h-[40px] px-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 tabular-nums"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                    {lang === 'bn' ? 'ব্যক্তিগত ঋণ সীমা (%)' : 'Personal Cap (%)'}
+                  </span>
+                  <input
+                    type="number"
+                    min="1"
+                    max="100"
+                    value={policyForm.loanPersonalLimitPercent}
+                    onChange={(e) => setPolicyForm({ ...policyForm, loanPersonalLimitPercent: Number(e.target.value) })}
+                    className="w-full min-h-[40px] px-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 tabular-nums"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                    {lang === 'bn' ? 'মোট তহবিল ঋণ সীমা (%)' : 'Org Pool Cap (%)'}
+                  </span>
+                  <input
+                    type="number"
+                    min="1"
+                    max="100"
+                    value={policyForm.loanOrgPoolLimitPercent}
+                    onChange={(e) => setPolicyForm({ ...policyForm, loanOrgPoolLimitPercent: Number(e.target.value) })}
+                    className="w-full min-h-[40px] px-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 tabular-nums"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                    {lang === 'bn' ? 'ঋণ পরিশোধ মেয়াদ (দিন)' : 'Loan Repay Days'}
+                  </span>
+                  <input
+                    type="number"
+                    min="1"
+                    max="365"
+                    value={policyForm.loanRepayDays}
+                    onChange={(e) => setPolicyForm({ ...policyForm, loanRepayDays: Number(e.target.value) })}
+                    className="w-full min-h-[40px] px-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 tabular-nums"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                    {lang === 'bn' ? 'ঋণ বিলম্ব জরিমানা (%)' : 'Overdue Penalty (%)'}
+                  </span>
+                  <input
+                    type="number"
+                    min="0"
+                    max="100"
+                    step="0.5"
+                    value={policyForm.loanOverduePenaltyPercent}
+                    onChange={(e) => setPolicyForm({ ...policyForm, loanOverduePenaltyPercent: Number(e.target.value) })}
+                    className="w-full min-h-[40px] px-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 tabular-nums"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                    {lang === 'bn' ? 'বাতিল নোটিশ (দিন)' : 'Cancel Notice (Days)'}
+                  </span>
+                  <input
+                    type="number"
+                    min="1"
+                    max="180"
+                    value={policyForm.cancellationNoticeDays}
+                    onChange={(e) => setPolicyForm({ ...policyForm, cancellationNoticeDays: Number(e.target.value) })}
+                    className="w-full min-h-[40px] px-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 tabular-nums"
+                  />
+                </label>
+              </div>
+              <button
+                type="submit"
+                disabled={saving}
+                className="w-full min-h-[44px] rounded-xl bg-emerald-800 hover:bg-emerald-900 disabled:opacity-50 text-white text-sm font-semibold"
+              >
+                {saving ? t('loading') : lang === 'bn' ? 'নীতিমালা সংরক্ষণ করুন' : 'Save Policy Settings'}
+              </button>
+            </form>
+          )}
+
           <form onSubmit={saveOrgSettings} className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 space-y-3">
             <h2 className="text-sm font-bold flex items-center gap-2"><Settings className="w-4 h-4 text-emerald-700" />{t('orgSettings')}</h2>
             <input value={orgName} onChange={(e) => setOrgName(e.target.value)} placeholder="Org Name (EN)" className="w-full min-h-[42px] px-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm" />
@@ -2583,6 +2909,44 @@ export function AdminPage({ navigate }: { navigate: (r: AppRoute) => void }) {
         onConfirm={() => void runConfirm()}
         onCancel={() => setConfirmState(null)}
       />
+
+      {/* Admin Waive Overdue Penalty Modal */}
+      {waivingLoan && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-[80] bg-black/60 flex items-end sm:items-center justify-center p-4"
+          onClick={() => !waiveBusy && setWaivingLoan(null)}
+        >
+          <form
+            onSubmit={handleConfirmWaivePenalty}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm rounded-3xl bg-white dark:bg-slate-900 p-5 pb-safe space-y-3 animate-sheet-up"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-bold">{lang === 'bn' ? 'বিলম্ব জরিমানা মওকুফ করুন' : 'Waive Overdue Loan Penalty'}</h3>
+              <button type="button" onClick={() => setWaivingLoan(null)} aria-label={t('close')}><X className="w-4 h-4" /></button>
+            </div>
+            <p className="text-xs text-slate-600 dark:text-slate-300">
+              {waivingLoan.memberName} · {lang === 'bn' ? 'বাকি:' : 'Due:'} {formatCurrency(waivingLoan.remainingBalance || 0, currency, lang)}
+            </p>
+            <input
+              required
+              value={waiveReason}
+              onChange={(e) => setWaiveReason(e.target.value)}
+              placeholder={lang === 'bn' ? 'মওকুফের কারণ লিখুন...' : 'Reason for waiving penalty...'}
+              className="w-full min-h-[44px] px-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm"
+            />
+            <button
+              type="submit"
+              disabled={waiveBusy || !waiveReason.trim()}
+              className="w-full min-h-[46px] rounded-2xl bg-emerald-800 disabled:opacity-50 text-white text-sm font-semibold"
+            >
+              {waiveBusy ? t('loading') : lang === 'bn' ? 'মওকুফ নিশ্চিত করুন' : 'Confirm Waiver'}
+            </button>
+          </form>
+        </div>
+      )}
 
       <ManualDepositSheet
         isOpen={showManualDeposit}

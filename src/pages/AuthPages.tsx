@@ -252,6 +252,10 @@ export function LoginPage({ navigate }: { navigate: (r: AppRoute) => void }) {
                 setGoogleConsentAccepted(checked);
                 if (checked) setGoogleConsentError('');
               }}
+              onOpenRules={() => {
+                setShowGoogleConsent(false);
+                navigate('rules');
+              }}
               error={googleConsentError}
             />
             <div className="flex gap-2">
@@ -303,6 +307,9 @@ export function RegisterPage({ navigate }: { navigate: (r: AppRoute) => void }) 
   const [error, setError] = useState('');
   const [consentAccepted, setConsentAccepted] = useState(false);
   const [consentError, setConsentError] = useState('');
+  const [isAdditionalId, setIsAdditionalId] = useState(false);
+  const [linkedOwnerPhone, setLinkedOwnerPhone] = useState('');
+  const [accountGroupTag, setAccountGroupTag] = useState('');
 
   const handlePhotoChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -346,6 +353,9 @@ export function RegisterPage({ navigate }: { navigate: (r: AppRoute) => void }) 
         photoUrl: null,
         consentAccepted: true,
         consentLanguage: lang,
+        isAdditionalId,
+        linkedOwnerPhone: isAdditionalId ? (linkedOwnerPhone.trim() || mobile.trim()) : undefined,
+        accountGroupTag: isAdditionalId ? (accountGroupTag.trim() || undefined) : undefined,
       });
 
       if (photoFile) {
@@ -490,6 +500,44 @@ export function RegisterPage({ navigate }: { navigate: (r: AppRoute) => void }) 
           />
         </div>
 
+        {/* Rule 7: Optional Multi-ID Membership */}
+        <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3.5 space-y-2.5">
+          <label className="flex items-start gap-2.5 cursor-pointer text-xs font-semibold text-slate-800 dark:text-slate-200">
+            <input
+              type="checkbox"
+              checked={isAdditionalId}
+              onChange={(e) => setIsAdditionalId(e.target.checked)}
+              className="mt-0.5 w-4 h-4 accent-emerald-700 rounded shrink-0"
+            />
+            <span>
+              {lang === 'bn'
+                ? 'এটি আমার অতিরিক্ত (২য় / ৩য়) সদস্য আইডি'
+                : 'Register as an additional Member ID (Rule 7)'}
+            </span>
+          </label>
+          {isAdditionalId && (
+            <div className="space-y-2 pt-1">
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                {lang === 'bn'
+                  ? 'আলাদা নাম/লেবেল ব্যবহার করুন। মাসিক কিস্তি, জরিমানা ও ঋণের নিয়ম প্রতিটি আইডিতে আলাদাভাবে প্রযোজ্য হবে।'
+                  : 'Use a distinct display name/label. All fee, late fine, loan & 30-day cancellation rules apply independently to each ID.'}
+              </p>
+              <input
+                value={accountGroupTag}
+                onChange={(e) => setAccountGroupTag(e.target.value)}
+                placeholder={lang === 'bn' ? 'আইডি লেবেল (যেমন: family-2 / id2)' : 'ID label / group tag (e.g., family-2)'}
+                className="w-full min-h-[42px] px-3.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs"
+              />
+              <input
+                value={linkedOwnerPhone}
+                onChange={(e) => setLinkedOwnerPhone(e.target.value)}
+                placeholder={lang === 'bn' ? 'মূল মালিকের মোবাইল (ঐচ্ছিক)' : 'Primary owner phone (optional)'}
+                className="w-full min-h-[42px] px-3.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs"
+              />
+            </div>
+          )}
+        </div>
+
         <EConsentCard
           accepted={consentAccepted}
           onChange={(checked) => {
@@ -497,6 +545,7 @@ export function RegisterPage({ navigate }: { navigate: (r: AppRoute) => void }) 
             if (checked) setConsentError('');
           }}
           error={consentError}
+          onOpenRules={() => navigate('rules')}
         />
 
         {error && (

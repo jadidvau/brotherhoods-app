@@ -1,8 +1,9 @@
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
-import type { OrganizationSettings, ReceiptRecord, UserProfile } from '../types';
+import type { OrganizationSettings, PolicySettings, ReceiptRecord, UserProfile } from '../types';
 import { formatDate, getMonthName } from '../utils/format';
 import { saveAndSharePdf, type PdfSaveResult } from '../utils/pdfDownload';
+import { resolvePolicy } from '../utils/policyUtils';
 
 const EMERALD_DARK: [number, number, number] = [4, 47, 36];
 const EMERALD: [number, number, number] = [6, 78, 59];
@@ -269,6 +270,7 @@ export async function downloadReceiptPdf(
 export async function downloadPersonalStatementPdf(params: {
   member: UserProfile;
   org: OrganizationSettings | null;
+  policy?: PolicySettings | null;
   billingMonth: string; // YYYY-MM
   monthlyDeposits: number;
   cumulativeDeposits: number;
@@ -276,6 +278,8 @@ export async function downloadPersonalStatementPdf(params: {
   deposits: {
     dateLabel: string;
     amount: number;
+    lateFee?: number;
+    lateFeeWaived?: boolean;
     receiptNumber?: string;
     method?: string;
     note?: string;
@@ -288,6 +292,9 @@ export async function downloadPersonalStatementPdf(params: {
     status: string;
     durationMonths?: number;
     reason?: string;
+    dueDate?: string;
+    overduePenalty?: number;
+    penaltyWaived?: boolean;
   }[];
   orgSummary?: {
     totalCollected: number;
@@ -380,7 +387,7 @@ export async function downloadPersonalStatementPdf(params: {
   autoTable(doc, {
     startY: 115,
     margin: { left: 16, right: 16 },
-    head: [['#', 'Date / Month', 'Receipt No.', 'Method', 'Note', 'Amount']],
+    head: [['#', 'Date / Month', 'Receipt No.', 'Method', 'Late Fee', 'Note', 'Amount']],
     body:
       params.deposits.length > 0
         ? params.deposits.map((d, idx) => [
@@ -388,11 +395,16 @@ export async function downloadPersonalStatementPdf(params: {
             d.dateLabel,
             d.receiptNumber || '—',
             (d.method || 'PAID').toUpperCase(),
-            (d.note || '—').slice(0, 28),
+            d.lateFeeWaived
+              ? 'WAIVED'
+              : d.lateFee && d.lateFee > 0
+                ? `${currencyLabel}${d.lateFee.toFixed(0)}`
+                : '—',
+            (d.note || '—').slice(0, 22),
             `${currencyLabel}${d.amount.toFixed(2)}`,
           ])
-        : [['—', 'No approved deposits recorded for this month.', '—', '—', '—', `${currencyLabel}0.00`]],
-    foot: [['', 'TOTAL FOR MONTH', '', '', '', `${currencyLabel}${params.monthlyDeposits.toFixed(2)}`]],
+        : [['—', 'No approved deposits recorded for this month.', '—', '—', '—', '—', `${currencyLabel}0.00`]],
+    foot: [['', 'TOTAL FOR MONTH', '', '', '', '', `${currencyLabel}${params.monthlyDeposits.toFixed(2)}`]],
     theme: 'striped',
     headStyles: {
       fillColor: EMERALD,
@@ -412,7 +424,7 @@ export async function downloadPersonalStatementPdf(params: {
     },
     columnStyles: {
       0: { cellWidth: 9, halign: 'center' },
-      5: { halign: 'right', cellWidth: 30 },
+      6: { halign: 'right', cellWidth: 28 },
     },
   });
 
@@ -429,10 +441,11 @@ export async function downloadPersonalStatementPdf(params: {
     autoTable(doc, {
       startY: cursorY + 4,
       margin: { left: 16, right: 16 },
-      head: [['Loan Ref', 'Plan', 'Status', 'Total', 'Paid', 'Due']],
+      head: [['Loan Ref', 'Plan', 'Due Date', 'Status', 'Total', 'Paid', 'Due', 'Penalty']],
       body: params.loans.map((ln) => [
         `#${ln.loanId.slice(0, 8).toUpperCase()}`,
         ln.durationMonths ? `${ln.durationMonths}m (0%)` : '0% Int.',
+        ln.dueDate || '—',
         ln.status === 'disbursed'
           ? 'ACTIVE DUE'
           : ln.status === 'completed'
@@ -441,22 +454,28 @@ export async function downloadPersonalStatementPdf(params: {
         `${currencyLabel}${ln.amount.toFixed(0)}`,
         `${currencyLabel}${(ln.paid ?? Math.max(0, ln.amount - ln.remaining)).toFixed(0)}`,
         `${currencyLabel}${ln.remaining.toFixed(0)}`,
+        ln.penaltyWaived
+          ? 'WAIVED'
+          : ln.overduePenalty && ln.overduePenalty > 0
+            ? `${currencyLabel}${ln.overduePenalty.toFixed(0)}`
+            : '—',
       ]),
       theme: 'grid',
       headStyles: {
         fillColor: EMERALD_DARK,
         textColor: GOLD,
         fontStyle: 'bold',
-        fontSize: 8.2,
+        fontSize: 7.5,
       },
       bodyStyles: {
-        fontSize: 8,
+        fontSize: 7.5,
         textColor: SLATE_DARK,
       },
       columnStyles: {
-        3: { halign: 'right' },
         4: { halign: 'right' },
         5: { halign: 'right' },
+        6: { halign: 'right' },
+        7: { halign: 'right' },
       },
     });
     cursorY =
@@ -497,9 +516,17 @@ export async function downloadPersonalStatementPdf(params: {
     });
   }
 
-  // Footer
+  // Policy Summary Footnote
+  const pol = resolvePolicy(params.policy);
   doc.setTextColor(...SLATE_MUTED);
   doc.setFont('helvetica', 'normal');
+  doc.setFontSize(6.9);
+  doc.text(
+    `Policy: ${currencyLabel}${pol.monthlyInstallment}/mo · ${pol.lateFeePercent}%/mo late fee · Loan min ${pol.loanMinMonths}m · Cap ${pol.loanPersonalLimitPercent}% personal / ${pol.loanOrgPoolLimitPercent}% pool · Repay ${pol.loanRepayDays}d (${pol.loanOverduePenaltyPercent}% overdue penalty) · ${pol.cancellationNoticeDays}d notice`,
+    105,
+    280,
+    { align: 'center' }
+  );
   doc.setFontSize(7.5);
   doc.text("Private Digital Statement generated by Brotherhood'S.", 105, 286, { align: 'center' });
 
@@ -512,6 +539,7 @@ export async function downloadPersonalStatementPdf(params: {
 
 export async function downloadPublicLoansSummaryPdf(params: {
   org: OrganizationSettings | null;
+  policy?: PolicySettings | null;
   loans: {
     id: string;
     memberName: string;
@@ -522,6 +550,9 @@ export async function downloadPublicLoansSummaryPdf(params: {
     paidAmount: number;
     remainingBalance: number;
     status: string;
+    dueDate?: string;
+    overduePenalty?: number;
+    penaltyWaived?: boolean;
   }[];
   installments?: {
     loanId: string;
@@ -600,29 +631,36 @@ export async function downloadPublicLoansSummaryPdf(params: {
   autoTable(doc, {
     startY: 60,
     margin: { left: 14, right: 14 },
-    head: [['#', 'Borrower', 'Member ID', 'Reason / Purpose', 'Plan (0%)', 'Amount', 'Paid', 'Remaining Due', 'Status']],
+    head: [['#', 'Borrower', 'Member ID', 'Reason', 'Plan (0%)', 'Due Date', 'Amount', 'Paid', 'Remaining', 'Penalty', 'Status']],
     body:
       params.loans.length > 0
         ? params.loans.map((l, idx) => [
             String(idx + 1),
             l.memberName,
             l.memberId || '—',
-            (l.reason || '—').slice(0, 44),
-            `${l.durationMonths} Month${l.durationMonths === 1 ? '' : 's'}`,
+            (l.reason || '—').slice(0, 32),
+            `${l.durationMonths}m`,
+            l.dueDate || '—',
             `${currencyLabel}${Number(l.amount || 0).toFixed(0)}`,
             `${currencyLabel}${Number(l.paidAmount || 0).toFixed(0)}`,
             `${currencyLabel}${Number(l.remainingBalance || 0).toFixed(0)}`,
+            l.penaltyWaived
+              ? 'WAIVED'
+              : l.overduePenalty && l.overduePenalty > 0
+                ? `${currencyLabel}${l.overduePenalty.toFixed(0)}`
+                : '—',
             statusLabel(l.status),
           ])
-        : [['—', 'No loan requests found.', '—', '—', '—', '—', '—', '—', '—']],
+        : [['—', 'No loan requests found.', '—', '—', '—', '—', '—', '—', '—', '—', '—']],
     theme: 'striped',
-    headStyles: { fillColor: EMERALD, textColor: GOLD, fontStyle: 'bold', fontSize: 8 },
-    bodyStyles: { fontSize: 7.8, textColor: SLATE_DARK },
+    headStyles: { fillColor: EMERALD, textColor: GOLD, fontStyle: 'bold', fontSize: 7.4 },
+    bodyStyles: { fontSize: 7.3, textColor: SLATE_DARK },
     columnStyles: {
-      0: { cellWidth: 9, halign: 'center' },
-      5: { halign: 'right' },
+      0: { cellWidth: 8, halign: 'center' },
       6: { halign: 'right' },
       7: { halign: 'right' },
+      8: { halign: 'right' },
+      9: { halign: 'right' },
     },
   });
 
@@ -658,11 +696,15 @@ export async function downloadPublicLoansSummaryPdf(params: {
     });
   }
 
+  const loanPol = resolvePolicy(params.policy);
   doc.setTextColor(...SLATE_MUTED);
-  doc.setFontSize(7.2);
-  doc.text("Brotherhood'S Public Transparency Report — All Loans Are 0% Interest", 148.5, 202, {
-    align: 'center',
-  });
+  doc.setFontSize(7.1);
+  doc.text(
+    `Brotherhood'S Public Transparency Report — 0% Interest · Repay Window: ${loanPol.loanRepayDays} days · Overdue Penalty: ${loanPol.loanOverduePenaltyPercent}% · Cap: ${loanPol.loanPersonalLimitPercent}% personal / ${loanPol.loanOrgPoolLimitPercent}% org pool`,
+    148.5,
+    202,
+    { align: 'center' }
+  );
 
   const today = new Date().toISOString().split('T')[0];
   return saveAndSharePdf(doc, `brotherhoods-public-loans-${today}.pdf`, params.lang || 'en');
@@ -670,6 +712,7 @@ export async function downloadPublicLoansSummaryPdf(params: {
 
 export async function downloadAdminMonthlyReportPdf(params: {
   org: OrganizationSettings | null;
+  policy?: PolicySettings | null;
   billingMonth: string; // YYYY-MM
   grandMonthlyTotal: number;
   grandCumulativeTotal: number;
@@ -677,6 +720,8 @@ export async function downloadAdminMonthlyReportPdf(params: {
   totalLoanDisbursed?: number;
   totalLoanRepaid?: number;
   availableNetBalance?: number;
+  lateFeesCollected?: number;
+  overdueLoanPenalties?: number;
   rows: {
     memberName: string;
     memberId: string;
@@ -691,6 +736,9 @@ export async function downloadAdminMonthlyReportPdf(params: {
     paid: number;
     remaining: number;
     status: string;
+    dueDate?: string;
+    overduePenalty?: number;
+    penaltyWaived?: boolean;
   }[];
   lang?: 'en' | 'bn';
 }): Promise<PdfSaveResult> {
@@ -813,27 +861,42 @@ export async function downloadAdminMonthlyReportPdf(params: {
     autoTable(doc, {
       startY: nextY + 3,
       margin: { left: 16, right: 16 },
-      head: [['Borrower', 'Member ID', 'Loan Amount', 'Paid', 'Due', 'Status']],
+      head: [['Borrower', 'Member ID', 'Due Date', 'Loan Amount', 'Paid', 'Due', 'Penalty', 'Status']],
       body: params.loanRows.map((l) => [
         l.memberName,
         l.memberId || '—',
+        l.dueDate || '—',
         `${currencyLabel}${l.amount.toFixed(0)}`,
         `${currencyLabel}${l.paid.toFixed(0)}`,
         `${currencyLabel}${l.remaining.toFixed(0)}`,
+        l.penaltyWaived
+          ? 'WAIVED'
+          : l.overduePenalty && l.overduePenalty > 0
+            ? `${currencyLabel}${l.overduePenalty.toFixed(0)}`
+            : '—',
         l.status === 'disbursed' ? 'ACTIVE DUE' : l.status === 'completed' ? 'CLEARED' : l.status.toUpperCase(),
       ]),
       theme: 'grid',
-      headStyles: { fillColor: EMERALD_DARK, textColor: GOLD, fontStyle: 'bold', fontSize: 8 },
-      bodyStyles: { fontSize: 7.8, textColor: SLATE_DARK },
+      headStyles: { fillColor: EMERALD_DARK, textColor: GOLD, fontStyle: 'bold', fontSize: 7.4 },
+      bodyStyles: { fontSize: 7.3, textColor: SLATE_DARK },
       columnStyles: {
-        2: { halign: 'right' },
         3: { halign: 'right' },
         4: { halign: 'right' },
+        5: { halign: 'right' },
+        6: { halign: 'right' },
       },
     });
   }
 
+  const adminPol = resolvePolicy(params.policy);
   doc.setTextColor(...SLATE_MUTED);
+  doc.setFontSize(6.8);
+  doc.text(
+    `Policy: ${currencyLabel}${adminPol.monthlyInstallment}/mo (${adminPol.lateFeePercent}%/mo late fee) · Late Fees Collected: ${currencyLabel}${(params.lateFeesCollected ?? 0).toFixed(0)} · Pending Overdue Loan Penalties: ${currencyLabel}${(params.overdueLoanPenalties ?? 0).toFixed(0)}`,
+    105,
+    280,
+    { align: 'center' }
+  );
   doc.setFontSize(7.5);
   doc.text("Official Brotherhood'S Admin Monthly Statement — Confidential", 105, 286, { align: 'center' });
 
