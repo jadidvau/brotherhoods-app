@@ -105,6 +105,20 @@ service cloud.firestore {
         && isOptStr(data, 'updatedBy', 128);
     }
 
+    function isValidAppUpdate(data) {
+      return data.keys().hasAll(['version', 'buildCode', 'tag', 'apkUrl', 'publishedAt'])
+        && isStr(data.version, 40)
+        && data.buildCode is number && data.buildCode >= 1
+        && isStr(data.tag, 60)
+        && isStr(data.apkUrl, 600)
+        && isStr(data.publishedAt, 64)
+        && isOptStr(data, 'notes', 2000)
+        && isOptStr(data, 'notesBn', 2000)
+        && isOptStr(data, 'pushedByUid', 128)
+        && isOptStr(data, 'pushedByName', 120)
+        && (!('forceUpdate' in data) || data.forceUpdate is bool);
+    }
+
     function isValidOrgSettings(data) {
       return data.keys().hasAll(['name', 'monthlyFee'])
         && data.name is string && data.name.size() > 0 && data.name.size() <= 160
@@ -439,6 +453,13 @@ service cloud.firestore {
       allow list: if false;
       allow create, update: if isAdmin() && isValidRelease(incoming());
       allow delete: if isAdmin();
+    }
+
+    match /app_updates/{updateId} {
+      allow get: if isValidId(updateId) && isSignedIn();
+      allow list: if isSignedIn();
+      allow create, update: if isValidId(updateId) && isAdmin() && isValidAppUpdate(incoming());
+      allow delete: if isValidId(updateId) && isAdmin();
     }
 
     match /settings/organization {

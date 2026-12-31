@@ -1,8 +1,9 @@
 {
-  "version": "1.5.4",
-  "buildCode": 14,
-  "tag": "v1.5.4-14",
-  "apkUrl": "https://github.com/jadidvau/brotherhoods-app/releases/download/v1.5.4-14/brotherhoods-v1.5.4-14.apk",
+  "version": "1.6.1",
+  "buildCode": 18,
+  "tag": "v1.6.1-18",
+  "apkUrl": "https://github.com/jadidvau/brotherhoods-app/releases/download/v1.6.1-18/brotherhoods-v1.6.1-18.apk",
   "forceUpdate": true,
-  "notes": "Latest Brotherhood'S update"
+  "notes": "Auto-update push fix, Admin Update Alert, Messenger-style Sent/Delivered/Seen receipts, Public 0% Loans, Manual Cash Entry, Manager Role & OneSignal push.",
+  "publishedAt": "2026-12-31T08:18:30.000Z"
 }

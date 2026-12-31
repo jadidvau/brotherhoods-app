@@ -2,9 +2,11 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
   Banknote,
+  BellRing,
   Calendar,
   CheckCircle2,
   CreditCard,
+  DownloadCloud,
   Edit3,
   FileCheck2,
   HandCoins,
@@ -35,6 +37,7 @@ import {
   where,
 } from 'firebase/firestore';
 import { db } from '../config/firebase';
+import { APP_VERSION_CODE, APP_VERSION_NAME } from '../config/appVersion';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import { useToast } from '../context/ToastContext';
@@ -215,6 +218,13 @@ export function AdminPage({ navigate }: { navigate: (r: AppRoute) => void }) {
   const [dirPhone, setDirPhone] = useState('');
 
   const [saving, setSaving] = useState(false);
+
+  // Admin "Push Update Alert to All Members" state
+  const [updateAlertNotes, setUpdateAlertNotes] = useState(
+    'Auto-update fix, Messenger-style Sent/Delivered/Seen receipts, Public 0% Loans, Manual Cash Entry, Manager Role & OneSignal push.'
+  );
+  const [updateAlertForce, setUpdateAlertForce] = useState(true);
+  const [pushingUpdateAlert, setPushingUpdateAlert] = useState(false);
 
   // Strict role-based subscriptions: Managers NEVER read users/payments/private deposits
   useEffect(() => {
@@ -811,6 +821,50 @@ export function AdminPage({ navigate }: { navigate: (r: AppRoute) => void }) {
     }
   };
 
+  // --- Push Update Alert to All Members (OneSignal + Firestore app_updates/latest) ---
+  const handlePushUpdateAlert = async () => {
+    if (!db || !isAdmin) return;
+    const tag = `v${APP_VERSION_NAME}-${APP_VERSION_CODE}`;
+    const apkUrl = `https://github.com/jadidvau/brotherhoods-app/releases/download/${tag}/brotherhoods-${tag}.apk`;
+    const cleanNotes = updateAlertNotes.trim().slice(0, 1800);
+    setPushingUpdateAlert(true);
+    try {
+      await setDoc(doc(db, 'app_updates', 'latest'), {
+        version: APP_VERSION_NAME,
+        buildCode: APP_VERSION_CODE,
+        tag,
+        apkUrl,
+        notes: cleanNotes || `Brotherhood'S ${tag} is now available.`,
+        notesBn: cleanNotes
+          ? `নতুন আপডেট (${tag}): ${cleanNotes}`
+          : `নতুন আপডেট (${tag}) এখন পাওয়া যাচ্ছে!`,
+        forceUpdate: Boolean(updateAlertForce),
+        publishedAt: new Date().toISOString(),
+        pushedByUid: firebaseUser.uid,
+        pushedByName: profile?.fullName || 'Admin',
+      });
+
+      const shortNotes = cleanNotes ? ` ${cleanNotes.slice(0, 110)}` : '';
+      sendPushNotification({
+        title: `New Brotherhood'S Update (v${APP_VERSION_NAME})`,
+        body: `নতুন আপডেট এসেছে! আপডেট করতে অ্যাপ ওপেন করুন।${shortNotes}`,
+        targetAll: true,
+        urlTab: 'home',
+      });
+
+      showToast(
+        lang === 'bn'
+          ? `সব সদস্যের ফোনে আপডেট অ্যালার্ট পাঠানো হয়েছে (${tag})!`
+          : `Update alert pushed to all members (${tag})!`,
+        'success'
+      );
+    } catch (err) {
+      showToast(formatFriendlyError(err, lang), 'error');
+    } finally {
+      setPushingUpdateAlert(false);
+    }
+  };
+
   // --- Settings actions ---
   const saveOrgSettings = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1250,6 +1304,76 @@ export function AdminPage({ navigate }: { navigate: (r: AppRoute) => void }) {
                   {t('edit')} →
                 </span>
               </button>
+
+              {/* Push Update Alert to All Members (Admin / Super Admin only) */}
+              {isAdmin && (
+                <div className="col-span-2 rounded-2xl bg-white dark:bg-slate-900 border border-amber-300/60 dark:border-amber-700/60 p-4 space-y-3 shadow-xs">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <div className="w-9 h-9 rounded-xl bg-amber-100 dark:bg-amber-950/70 text-amber-700 dark:text-amber-300 flex items-center justify-center shrink-0">
+                        <DownloadCloud className="w-4 h-4" />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="text-sm font-bold text-slate-900 dark:text-slate-100 truncate">
+                          {lang === 'bn'
+                            ? 'সব সদস্যকে আপডেট অ্যালার্ট পাঠান'
+                            : 'Push Update Alert to All Members'}
+                        </div>
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                          {lang === 'bn' ? 'বর্তমান ভার্সন:' : 'Current version:'}{' '}
+                          <span className="font-bold text-emerald-800 dark:text-amber-300">
+                            v{APP_VERSION_NAME}-{APP_VERSION_CODE}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  <textarea
+                    rows={2}
+                    value={updateAlertNotes}
+                    onChange={(e) => setUpdateAlertNotes(e.target.value)}
+                    placeholder={
+                      lang === 'bn'
+                        ? 'আপডেটের সংক্ষিপ্ত বিবরণ লিখুন...'
+                        : 'Short release notes for members...'
+                    }
+                    className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-700"
+                  />
+
+                  <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300">
+                    <input
+                      type="checkbox"
+                      checked={updateAlertForce}
+                      onChange={(e) => setUpdateAlertForce(e.target.checked)}
+                      className="w-4 h-4 rounded accent-emerald-700"
+                    />
+                    <span>
+                      {lang === 'bn'
+                        ? 'বাধ্যতামূলক আপডেট (Force Update Popup)'
+                        : 'Required / Force Update popup'}
+                    </span>
+                  </label>
+
+                  <button
+                    type="button"
+                    disabled={pushingUpdateAlert}
+                    onClick={() => void handlePushUpdateAlert()}
+                    className="w-full min-h-[44px] px-4 rounded-xl bg-emerald-800 hover:bg-emerald-900 disabled:opacity-60 text-white text-xs font-bold flex items-center justify-center gap-2 transition-colors press-spring"
+                  >
+                    <BellRing className="w-4 h-4 text-amber-300" />
+                    <span>
+                      {pushingUpdateAlert
+                        ? lang === 'bn'
+                          ? 'পাঠানো হচ্ছে...'
+                          : 'Sending alert...'
+                        : lang === 'bn'
+                          ? 'Push Update Alert to All Members'
+                          : 'Push Update Alert to All Members'}
+                    </span>
+                  </button>
+                </div>
+              )}
             </>
           )}
         </div>

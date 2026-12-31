@@ -88,6 +88,19 @@ interface GithubLatestReleaseResponse {
   assets?: GithubReleaseAsset[];
 }
 
+export interface AppUpdateDoc {
+  version?: string;
+  buildCode?: number | string;
+  tag?: string;
+  apkUrl?: string;
+  forceUpdate?: boolean;
+  notes?: string;
+  notesBn?: string;
+  publishedAt?: string;
+  pushedByUid?: string;
+  pushedByName?: string;
+}
+
 export interface ParsedVersion {
   major: number;
   minor: number;
@@ -295,6 +308,45 @@ function parseManifestToRelease(
   };
 }
 
+/**
+ * Converts a Firestore `app_updates/latest` document into a RemoteRelease and
+ * checks whether it is strictly newer than the currently installed version/buildCode.
+ */
+export function parseAppUpdateToRelease(
+  data: AppUpdateDoc | null | undefined
+): { release: RemoteRelease; isNewer: boolean } | null {
+  if (!data) return null;
+  try {
+    const release = parseManifestToRelease(data, 'raw');
+    const remoteParsed = parseVersion(release.tagName, release.versionCode) ?? {
+      major: 0,
+      minor: 0,
+      patch: 0,
+      buildCode: release.versionCode,
+      versionName: release.versionName,
+      versionCode: release.versionCode,
+      rawTag: release.tagName,
+    };
+    const installedParsed = parseVersion(APP_VERSION_NAME, APP_VERSION_CODE) ?? {
+      major: 0,
+      minor: 0,
+      patch: 0,
+      buildCode: APP_VERSION_CODE,
+      versionName: APP_VERSION_NAME,
+      versionCode: APP_VERSION_CODE,
+      rawTag: `v${APP_VERSION_NAME}-${APP_VERSION_CODE}`,
+    };
+
+    const isNewer =
+      release.versionCode > APP_VERSION_CODE ||
+      compareVersions(remoteParsed, installedParsed) > 0;
+
+    return { release, isNewer };
+  } catch {
+    return null;
+  }
+}
+
 function parseGithubReleaseToRelease(data: GithubLatestReleaseResponse): RemoteRelease {
   const parsed = parseVersion(data.tag_name);
   if (!parsed) {
@@ -351,7 +403,7 @@ export async function checkForRemoteUpdate(options?: {
 
   const settled = await Promise.allSettled(
     UPDATE_SOURCES.map(async (candidate) => {
-      const url = `${candidate.baseUrl}?cb=${cb}`;
+      const url = `${candidate.baseUrl}?t=${cb}`;
       const release =
         candidate.kind === 'manifest'
           ? parseManifestToRelease(

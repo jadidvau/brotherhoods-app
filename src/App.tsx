@@ -7,7 +7,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Bell, Home, MessageCircle, User, Wallet } from 'lucide-react';
 import { App as CapApp } from '@capacitor/app';
 import { Capacitor } from '@capacitor/core';
-import { collection, limit, onSnapshot, orderBy, query } from 'firebase/firestore';
+import { collection, doc, limit, onSnapshot, orderBy, query } from 'firebase/firestore';
 import { db, isFirebaseConfigured } from './config/firebase';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { LanguageProvider, useLanguage } from './context/LanguageContext';
@@ -32,7 +32,11 @@ import {
 } from './services/oneSignalService';
 import {
   checkForRemoteUpdate,
+  compareVersions,
   dismissRelease,
+  parseAppUpdateToRelease,
+  parseVersion,
+  type AppUpdateDoc,
   type UpdateCheckResult,
 } from './services/updateService';
 import { getChatBubbleEnabled } from './utils/chatPreferences';
@@ -303,6 +307,34 @@ function AppShell() {
       window.clearTimeout(timer);
     };
   }, [runAutoUpdateCheck]);
+
+  // Real-time in-app update broadcast listener (`app_updates/latest`)
+  useEffect(() => {
+    if (!db || !isFirebaseConfigured || !firebaseUser?.uid || isIOSWeb()) return;
+    const unsub = onSnapshot(
+      doc(db, 'app_updates', 'latest'),
+      (snap) => {
+        if (!snap.exists()) return;
+        const parsed = parseAppUpdateToRelease(snap.data() as AppUpdateDoc);
+        if (!parsed || !parsed.isNewer) return;
+        const { release } = parsed;
+        setAvailableRelease((prev) => {
+          if (!prev) return release;
+          const prevV = parseVersion(prev.tagName, prev.versionCode);
+          const nextV = parseVersion(release.tagName, release.versionCode);
+          if (prevV && nextV && compareVersions(nextV, prevV) > 0) {
+            return release;
+          }
+          if (release.versionCode > prev.versionCode) {
+            return release;
+          }
+          return prev;
+        });
+      },
+      () => {}
+    );
+    return () => unsub();
+  }, [firebaseUser?.uid]);
 
   // Initialize OneSignal push SDK (Android native + Web/iOS PWA) without blocking startup
   useEffect(() => {

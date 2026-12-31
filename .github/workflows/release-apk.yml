@@ -419,7 +419,8 @@ jobs:
               tag: process.env.RELEASE_TAG,
               apkUrl: 'https://github.com/' + process.env.REPO + '/releases/download/' + process.env.RELEASE_TAG + '/' + process.env.APK_FILE,
               forceUpdate: true,
-              notes: \"Latest Brotherhood'S update\"
+              notes: \"Latest Brotherhood'S update (v\" + process.env.VERSION_NAME + '-' + process.env.VERSION_CODE + ')',
+              publishedAt: new Date().toISOString()
             };
             fs.writeFileSync('latest.json', JSON.stringify(manifest, null, 2) + '\n');
             console.log(fs.readFileSync('latest.json', 'utf8'));
@@ -453,3 +454,19 @@ jobs:
           make_latest: 'true'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Push updated latest.json back to main
+        env:
+          RELEASE_TAG: ${{ steps.app_ver.outputs.release_tag }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git diff --quiet latest.json; then
+            echo "latest.json is already up to date on main."
+            exit 0
+          fi
+          git add latest.json
+          git commit -m "chore: update latest.json to ${RELEASE_TAG} [skip ci]"
+          git pull --rebase --autostash origin main
+          git push origin HEAD:main
+

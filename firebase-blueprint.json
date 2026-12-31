@@ -26,6 +26,24 @@
       },
       "required": ["versionName", "versionCode", "forceUpdate"]
     },
+    "AppUpdate": {
+      "title": "AppUpdate",
+      "description": "Real-time pushed app update alert broadcast to all authenticated members.",
+      "type": "object",
+      "properties": {
+        "version": { "type": "string", "maxLength": 40 },
+        "buildCode": { "type": "number" },
+        "tag": { "type": "string", "maxLength": 60 },
+        "apkUrl": { "type": "string", "maxLength": 600 },
+        "notes": { "type": "string", "maxLength": 2000 },
+        "notesBn": { "type": "string", "maxLength": 2000 },
+        "forceUpdate": { "type": "boolean" },
+        "publishedAt": { "type": "string", "maxLength": 64 },
+        "pushedByUid": { "type": "string", "maxLength": 128 },
+        "pushedByName": { "type": "string", "maxLength": 120 }
+      },
+      "required": ["version", "buildCode", "tag", "apkUrl", "publishedAt"]
+    },
     "OrganizationSettings": {
       "title": "OrganizationSettings",
       "description": "Dynamic organization profile controlled from Admin Panel.",
@@ -312,6 +330,7 @@
   "firestore": {
     "/app_config/bootstrap": { "schema": { "$ref": "#/entities/BootstrapConfig" }, "description": "One-time Super Admin bootstrap state." },
     "/app_config/latest_release": { "schema": { "$ref": "#/entities/LatestRelease" }, "description": "Latest Android/web release metadata." },
+    "/app_updates/{updateId}": { "schema": { "$ref": "#/entities/AppUpdate" }, "description": "Real-time pushed update alert readable by all authenticated users." },
     "/settings/organization": { "schema": { "$ref": "#/entities/OrganizationSettings" }, "description": "Organization settings." },
     "/settings/payment_methods": { "schema": { "$ref": "#/entities/PaymentMethodsSettings" }, "description": "Dynamic payment gateway accounts." },
     "/settings/counters": { "schema": "Counters", "description": "Sequential ID and receipt counters." },
