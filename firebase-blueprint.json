@@ -65,7 +65,7 @@
         "email": { "type": "string", "maxLength": 200 },
         "bloodGroup": { "type": "string", "enum": ["A+", "A-", "B+", "B-", "O+", "O-", "AB+", "AB-"] },
         "status": { "type": "string", "enum": ["pending", "active", "inactive", "rejected"] },
-        "role": { "type": "string", "enum": ["applicant", "member", "committee", "admin", "super_admin"] },
+        "role": { "type": "string", "enum": ["applicant", "member", "committee", "manager", "admin", "super_admin"] },
         "consent": {
           "type": "object",
           "properties": {
@@ -226,8 +226,11 @@
       "properties": {
         "groupId": { "type": "string", "maxLength": 128 },
         "senderId": { "type": "string", "maxLength": 128 },
-        "type": { "type": "string", "enum": ["text", "image", "voice", "system"] },
-        "text": { "type": "string", "maxLength": 4000 }
+        "type": { "type": "string", "enum": ["text", "image", "voice", "system", "file", "location", "poll", "event"] },
+        "text": { "type": "string", "maxLength": 4000 },
+        "deliveredTo": { "type": "array" },
+        "seenBy": { "type": "array" },
+        "seenAt": { "type": "object" }
       },
       "required": ["groupId", "senderId", "type"]
     },
@@ -268,15 +271,16 @@
     },
     "LoanRequest": {
       "title": "LoanRequest",
-      "description": "Private member loan request with admin/physical manager workflow.",
+      "description": "Public interest-free (0%) member loan request with admin/manager workflow.",
       "type": "object",
       "properties": {
         "memberUid": { "type": "string", "maxLength": 128 },
         "memberId": { "type": "string", "maxLength": 40 },
         "memberName": { "type": "string", "maxLength": 120 },
         "amount": { "type": "number" },
+        "interestRate": { "type": "number" },
         "reason": { "type": "string", "maxLength": 800 },
-        "payoutMethod": { "type": "string", "enum": ["bkash", "nagad", "rocket", "cash"] },
+        "payoutMethod": { "type": "string", "enum": ["bkash", "nagad", "rocket", "cash", "bank"] },
         "accountNumber": { "type": "string", "maxLength": 80 },
         "durationMonths": { "type": "number" },
         "status": { "type": "string", "enum": ["pending", "approved_awaiting_disbursement", "disbursed", "completed", "rejected"] },
@@ -289,7 +293,7 @@
     },
     "LoanInstallment": {
       "title": "LoanInstallment",
-      "description": "Private monthly loan repayment installment.",
+      "description": "Public monthly 0% interest loan repayment installment.",
       "type": "object",
       "properties": {
         "loanId": { "type": "string", "maxLength": 128 },
@@ -299,7 +303,8 @@
         "totalInstallments": { "type": "number" },
         "dueMonth": { "type": "string", "maxLength": 16 },
         "amount": { "type": "number" },
-        "status": { "type": "string", "enum": ["unpaid", "pending_verification", "paid"] }
+        "status": { "type": "string", "enum": ["unpaid", "pending_verification", "paid"] },
+        "repaymentMethod": { "type": "string", "enum": ["bkash", "nagad", "rocket", "cash", "bank"] }
       },
       "required": ["loanId", "memberUid", "installmentNumber", "totalInstallments", "dueMonth", "amount", "status"]
     }
@@ -335,7 +340,7 @@
     "/groups/{groupId}/typing/{uid}": { "type": "object", "schema": "TypingState", "description": "Live typing indicator." },
     "/presence/{uid}": { "schema": "PresenceState", "description": "Member online/last-seen presence." },
     "/notifications/{notifId}": { "schema": { "$ref": "#/entities/Notification" }, "description": "In-app and FCM notifications." },
-    "/loan_requests/{loanId}": { "schema": { "$ref": "#/entities/LoanRequest" }, "description": "Private member loan requests." },
-    "/loan_installments/{instId}": { "schema": { "$ref": "#/entities/LoanInstallment" }, "description": "Private monthly loan repayment installments." }
+    "/loan_requests/{loanId}": { "schema": { "$ref": "#/entities/LoanRequest" }, "description": "Public interest-free member loan requests (readable by verified members)." },
+    "/loan_installments/{instId}": { "schema": { "$ref": "#/entities/LoanInstallment" }, "description": "Public monthly 0% interest loan repayment installments (readable by verified members)." }
   }
 }

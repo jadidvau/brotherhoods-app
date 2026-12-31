@@ -12,6 +12,7 @@ import { db } from '../config/firebase';
 import { OFFICIAL_GROUP_ID } from '../config/appVersion';
 import type {
   LoanInstallment,
+  LoanPayoutMethod,
   LoanRequest,
   PaymentMethodId,
   PaymentSubmission,
@@ -21,6 +22,7 @@ import type {
 import { formatMemberId, formatReceiptNumber } from '../utils/format';
 import { handleFirestoreError, OperationType } from '../utils/firestoreErrors';
 import { buildLoanInstallmentSchedule } from '../utils/loanUtils';
+import { sendPushNotification } from './pushService';
 
 export async function bootstrapSuperAdmin(params: {
   uid: string;
@@ -371,14 +373,17 @@ export async function approvePaymentWithReceipt(params: {
       tx.set(ledgerRef, {
         id: ledgerRef.id,
         type: 'income',
-        title: `Installment: ${params.payment.memberName || 'Member'} (${params.payment.months.length}m)`,
-        titleBn: `মাসিক চাঁদা: ${params.payment.memberName || 'সদস্য'} (${params.payment.months.length} মাস)`,
-        category: 'Installments',
+        title: `Member Deposit (${params.payment.months.length}m)`,
+        titleBn: `সদস্য জমা (${params.payment.months.length} মাস)`,
+        category: 'Deposit',
         amount: params.payment.subtotal,
-        date: new Date().toISOString().split('T')[0],
-        responsiblePerson: params.payment.memberName ?? '',
-        notes: `Verified ${params.payment.method.toUpperCase()} TrxID: ${params.payment.trxId || 'Cash'}`,
+        date: params.payment.date || new Date().toISOString().split('T')[0],
+        billingMonth: params.payment.billingMonth || primaryBillingMonth,
+        method: params.payment.method,
+        responsiblePerson: '',
+        notes: `Verified deposit · ${params.payment.method.toUpperCase()}`,
         linkedReceiptNumber: receiptNumber,
+        isPrivateDeposit: true,
         createdBy: params.adminUid,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
@@ -389,12 +394,19 @@ export async function approvePaymentWithReceipt(params: {
       targetUid: params.payment.uid,
       titleEn: `Payment Verified (${receiptNumber})`,
       titleBn: `পেমেন্ট অনুমোদিত (${receiptNumber})`,
-      bodyEn: `Your installment payment for ${params.payment.months.length} month(s) has been verified. Your PDF receipt is ready.`,
-      bodyBn: `আপনার ${params.payment.months.length} মাসের চাঁদা যাচাই সম্পন্ন হয়েছে। আপনার PDF রসিদ প্রস্তুত।`,
+      bodyEn: `Your installment payment of ৳${params.payment.subtotal} for ${params.payment.months.length} month(s) has been verified. Your PDF receipt is ready.`,
+      bodyBn: `আপনার ৳${params.payment.subtotal} (${params.payment.months.length} মাস) জমা যাচাই সম্পন্ন হয়েছে। আপনার PDF রসিদ প্রস্তুত।`,
       category: 'payment',
       linkTab: 'receipts',
       read: false,
       createdAt: serverTimestamp(),
+    });
+
+    sendPushNotification({
+      title: 'Deposit Verified',
+      body: `৳${params.payment.subtotal} via ${params.payment.method.toUpperCase()} verified (${receiptNumber}).`,
+      targetUids: [params.payment.uid],
+      urlTab: 'receipts',
     });
 
     return receiptNumber;
@@ -454,6 +466,242 @@ export async function recordCashInstallment(params: {
 }
 
 /**
+ * Atomic Manual Cash / Payment Deposit Entry for Admin, Super Admin, and Manager.
+ * Writes an approved payment, unique paid installment record, receipt, and anonymized
+ * public Fund Ledger income entry in one Firestore transaction, then notifies the member.
+ */
+export async function recordManualDeposit(params: {
+  member: { uid: string; fullName: string; memberId?: string | null };
+  amount: number;
+  method: PaymentMethodId;
+  billingMonth: string; // YYYY-MM
+  date: string; // YYYY-MM-DD
+  note?: string;
+  officerUid: string;
+  officerName: string;
+  officerRole: string;
+}): Promise<string> {
+  if (!db) throw new Error('Database unavailable');
+  const firestore = db;
+
+  const cleanAmount = Math.round(Number(params.amount) * 100) / 100;
+  if (!Number.isFinite(cleanAmount) || cleanAmount <= 0) {
+    throw new Error('Invalid deposit amount');
+  }
+
+  const [yStr, mStr] = params.billingMonth.split('-');
+  const year = Number.parseInt(yStr, 10) || new Date().getFullYear();
+  const month = Math.max(1, Math.min(12, Number.parseInt(mStr, 10) || new Date().getMonth() + 1));
+  const normalizedBillingMonth = `${year}-${String(month).padStart(2, '0')}`;
+  const cleanDate = params.date || new Date().toISOString().split('T')[0];
+  const cleanNote = (params.note || '').trim().slice(0, 500);
+  const methodLabel = params.method.toUpperCase();
+
+  let receiptNumber = '';
+  try {
+    await runTransaction(firestore, async (tx) => {
+      const countersRef = doc(firestore, 'settings', 'counters');
+      const countersSnap = await tx.get(countersRef);
+      const currentSeq = countersSnap.exists() ? Number(countersSnap.data().receiptSeq || 0) : 0;
+      const nextSeq = currentSeq + 1;
+      receiptNumber = formatReceiptNumber(nextSeq, year);
+
+      if (countersSnap.exists()) {
+        tx.update(countersRef, { receiptSeq: nextSeq, updatedAt: serverTimestamp() });
+      } else {
+        tx.set(countersRef, { memberSeq: 1, receiptSeq: nextSeq, updatedAt: serverTimestamp() });
+      }
+
+      const paymentRef = doc(collection(firestore, 'payments'));
+      tx.set(paymentRef, {
+        id: paymentRef.id,
+        uid: params.member.uid,
+        memberUid: params.member.uid,
+        memberId: params.member.memberId ?? null,
+        memberName: params.member.fullName,
+        year,
+        months: [month],
+        billingMonth: normalizedBillingMonth,
+        monthAmounts: { [String(month)]: cleanAmount },
+        ratePerMonth: cleanAmount,
+        subtotal: cleanAmount,
+        charge: 0,
+        totalPayable: cleanAmount,
+        method: params.method,
+        trxId: cleanNote ? `MANUAL-${methodLabel}` : `MANUAL-${methodLabel}`,
+        note: cleanNote || `Recorded by ${params.officerName}`,
+        date: cleanDate,
+        status: 'approved',
+        receiptNumber,
+        reviewedBy: params.officerUid,
+        reviewedAt: serverTimestamp(),
+        recordedBy: params.officerUid,
+        recordedByRole: params.officerRole,
+        isManualEntry: true,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+
+      // Unique doc ID so multiple manual entries in the same month auto-sum without overwriting
+      const instRef = doc(firestore, 'installments', `man_${paymentRef.id}`);
+      tx.set(instRef, {
+        id: instRef.id,
+        uid: params.member.uid,
+        memberUid: params.member.uid,
+        memberId: params.member.memberId ?? null,
+        memberName: params.member.fullName,
+        year,
+        month,
+        billingMonth: normalizedBillingMonth,
+        amount: cleanAmount,
+        status: 'paid',
+        paymentId: paymentRef.id,
+        receiptNumber,
+        method: params.method,
+        date: cleanDate,
+        note: cleanNote || null,
+        recordedBy: params.officerUid,
+        recordedByRole: params.officerRole,
+        isManualEntry: true,
+        updatedAt: serverTimestamp(),
+      });
+
+      const receiptRef = doc(collection(firestore, 'receipts'));
+      tx.set(receiptRef, {
+        id: receiptRef.id,
+        receiptNumber,
+        paymentId: paymentRef.id,
+        uid: params.member.uid,
+        memberUid: params.member.uid,
+        memberId: params.member.memberId ?? null,
+        memberName: params.member.fullName,
+        year,
+        months: [month],
+        billingMonth: normalizedBillingMonth,
+        amount: cleanAmount,
+        charge: 0,
+        totalPaid: cleanAmount,
+        method: params.method,
+        trxId: cleanNote || `${methodLabel} Manual Entry`,
+        date: cleanDate,
+        note: cleanNote || null,
+        issuedAt: serverTimestamp(),
+        issuedBy: params.officerUid,
+      });
+
+      // Anonymized deposit entry in public Fund Ledger (preserves strict individual deposit privacy)
+      const ledgerRef = doc(collection(firestore, 'ledger_entries'));
+      tx.set(ledgerRef, {
+        id: ledgerRef.id,
+        type: 'income',
+        title: `Member Deposit (${normalizedBillingMonth})`,
+        titleBn: `সদস্য জমা (${normalizedBillingMonth})`,
+        category: 'Deposit',
+        amount: cleanAmount,
+        date: cleanDate,
+        billingMonth: normalizedBillingMonth,
+        method: params.method,
+        responsiblePerson: '',
+        notes: `${methodLabel} deposit entry`,
+        linkedReceiptNumber: receiptNumber,
+        isPrivateDeposit: true,
+        createdBy: params.officerUid,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    });
+
+    await addDoc(collection(firestore, 'notifications'), {
+      targetUid: params.member.uid,
+      titleEn: `Deposit Recorded (${receiptNumber})`,
+      titleBn: `জমা রেকর্ড হয়েছে (${receiptNumber})`,
+      bodyEn: `৳${cleanAmount} via ${methodLabel} for ${normalizedBillingMonth} has been recorded by ${params.officerName}.${cleanNote ? ` Note: ${cleanNote}` : ''}`,
+      bodyBn: `${params.officerName} আপনার ${normalizedBillingMonth} মাসের জন্য ৳${cleanAmount} (${methodLabel}) জমা রেকর্ড করেছেন।${cleanNote ? ` নোট: ${cleanNote}` : ''}`,
+      category: 'payment',
+      linkTab: 'receipts',
+      read: false,
+      createdAt: serverTimestamp(),
+    });
+
+    sendPushNotification({
+      title: `Deposit Recorded: ৳${cleanAmount}`,
+      body: `Confirmed via ${methodLabel} for ${normalizedBillingMonth} (${receiptNumber}).`,
+      targetUids: [params.member.uid],
+      urlTab: 'receipts',
+    });
+
+    return receiptNumber;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `payments/manual/${params.member.uid}`);
+  }
+}
+
+/**
+ * Admin / Super Admin 1-tap toggle to assign or remove the Manager role.
+ */
+export async function updateMemberManagerRole(params: {
+  targetUser: UserProfile;
+  makeManager: boolean;
+}): Promise<void> {
+  if (!db) throw new Error('Database unavailable');
+  const firestore = db;
+  const nextRole: UserRole = params.makeManager ? 'manager' : 'member';
+  const nextDesignation = params.makeManager ? 'Manager' : 'General Member';
+  const nextDesignationBn = params.makeManager ? 'ম্যানেজার' : 'সাধারণ সদস্য';
+
+  try {
+    const batch = writeBatch(firestore);
+    batch.update(doc(firestore, 'users', params.targetUser.uid), {
+      role: nextRole,
+      designation: nextDesignation,
+      designationBn: nextDesignationBn,
+      updatedAt: serverTimestamp(),
+    });
+    batch.update(doc(firestore, 'public_members', params.targetUser.uid), {
+      role: nextRole,
+      designation: nextDesignation,
+      designationBn: nextDesignationBn,
+      updatedAt: serverTimestamp(),
+    });
+    batch.set(
+      doc(firestore, 'groups', OFFICIAL_GROUP_ID, 'members', params.targetUser.uid),
+      {
+        designation: nextDesignation,
+      },
+      { merge: true }
+    );
+    await batch.commit();
+
+    await addDoc(collection(firestore, 'notifications'), {
+      targetUid: params.targetUser.uid,
+      titleEn: params.makeManager ? 'Promoted to Manager' : 'Role Updated',
+      titleBn: params.makeManager ? 'আপনাকে ম্যানেজার করা হয়েছে' : 'আপনার পদবি হালনাগাদ হয়েছে',
+      bodyEn: params.makeManager
+        ? 'You now have access to Manager Tools for manual deposits, loan approvals, and repayments.'
+        : 'Your role has been updated back to General Member.',
+      bodyBn: params.makeManager
+        ? 'আপনি এখন ম্যানেজার টুলস ব্যবহার করে জমা এন্ট্রি, ঋণ অনুমোদন ও কিস্তি রেকর্ড করতে পারবেন।'
+        : 'আপনার পদবি সাধারণ সদস্যে পরিবর্তন করা হয়েছে।',
+      category: 'role',
+      linkTab: 'profile',
+      read: false,
+      createdAt: serverTimestamp(),
+    });
+
+    sendPushNotification({
+      title: params.makeManager ? 'Role Updated: Manager' : 'Role Updated',
+      body: params.makeManager
+        ? 'Manager Tools are now unlocked on your Profile.'
+        : 'Your account role has been updated to General Member.',
+      targetUids: [params.targetUser.uid],
+      urlTab: 'profile',
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `users/${params.targetUser.uid}`);
+  }
+}
+
+/**
  * Confirms loan disbursement atomically:
  * - Updates loan status to 'disbursed'
  * - Writes a Loan Disbursement (Expense/Out) entry to ledger_entries
@@ -463,14 +711,19 @@ export async function recordCashInstallment(params: {
 export async function disburseLoanWithSchedule(params: {
   loan: LoanRequest;
   adminUid: string;
-  trxId: string;
+  actorName?: string;
+  trxId?: string;
   note?: string;
 }): Promise<void> {
   if (!db || !params.loan.id) throw new Error('Invalid loan record');
   const firestore = db;
   const loanId = params.loan.id;
-  const schedule = buildLoanInstallmentSchedule(params.loan.amount, params.loan.durationMonths);
+  const cleanAmount = Math.round(Number(params.loan.amount));
+  const schedule = buildLoanInstallmentSchedule(cleanAmount, params.loan.durationMonths);
   if (schedule.length === 0) throw new Error('Invalid loan amount');
+
+  const cleanTrx = (params.trxId || '').trim() || 'DISBURSED';
+  const cleanNote = (params.note || '').trim() || null;
 
   try {
     const batch = writeBatch(firestore);
@@ -478,11 +731,16 @@ export async function disburseLoanWithSchedule(params: {
 
     batch.update(loanRef, {
       status: 'disbursed',
-      disbursementTrxId: params.trxId.trim() || 'DISBURSED',
-      disbursementNote: params.note?.trim() || null,
+      interestRate: 0,
+      approvedByUid: params.loan.approvedByUid || params.adminUid,
+      approvedByName: params.loan.approvedByName || params.actorName || 'Admin',
+      assignedManagerUid: params.loan.assignedManagerUid || params.adminUid,
+      assignedManagerName: params.loan.assignedManagerName || params.actorName || 'Admin',
+      disbursementTrxId: cleanTrx,
+      disbursementNote: cleanNote,
       disbursedAt: serverTimestamp(),
       paidAmount: 0,
-      remainingBalance: params.loan.amount,
+      remainingBalance: cleanAmount,
       totalInstallments: schedule.length,
       paidInstallments: 0,
       updatedAt: serverTimestamp(),
@@ -492,14 +750,15 @@ export async function disburseLoanWithSchedule(params: {
     batch.set(ledgerRef, {
       id: ledgerRef.id,
       type: 'expense',
-      title: `Loan Disbursement: ${params.loan.memberName} (${schedule.length}m)`,
-      titleBn: `ঋণ বিতরণ: ${params.loan.memberName} (${schedule.length} মাস)`,
+      title: `Loan Out (0%): ${params.loan.memberName} (${schedule.length}m)`,
+      titleBn: `ঋণ প্রদান (০% সুদ): ${params.loan.memberName} (${schedule.length} মাস)`,
       category: 'Loan Disbursement',
-      amount: params.loan.amount,
+      amount: cleanAmount,
       date: new Date().toISOString().split('T')[0],
-      responsiblePerson: params.loan.assignedManagerName || params.loan.memberName,
-      notes: `${params.loan.payoutMethod.toUpperCase()} (${params.loan.accountNumber}) TrxID: ${params.trxId.trim() || 'Cash'}${params.note ? ` · ${params.note.trim()}` : ''}`,
+      responsiblePerson: params.actorName || params.loan.assignedManagerName || params.loan.memberName,
+      notes: `${params.loan.payoutMethod.toUpperCase()} · Ref: ${cleanTrx}${cleanNote ? ` · ${cleanNote}` : ''}`,
       linkedReceiptNumber: `LN-${loanId.slice(0, 6).toUpperCase()}`,
+      isPrivateDeposit: false,
       createdBy: params.adminUid,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
@@ -531,14 +790,21 @@ export async function disburseLoanWithSchedule(params: {
 
     await addDoc(collection(firestore, 'notifications'), {
       targetUid: params.loan.memberUid,
-      titleEn: `Loan Disbursed (${params.loan.amount})`,
-      titleBn: `আপনার ঋণ বিতরণ হয়েছে (${params.loan.amount})`,
-      bodyEn: `Your loan of ${params.loan.amount} has been sent via ${params.loan.payoutMethod.toUpperCase()} (TrxID: ${params.trxId.trim() || 'Cash'}). ${schedule.length} monthly installment(s) scheduled.`,
-      bodyBn: `আপনার ${params.loan.amount} টাকার ঋণ ${params.loan.payoutMethod.toUpperCase()} মাধ্যমে পাঠানো হয়েছে (TrxID: ${params.trxId.trim() || 'Cash'})। ${schedule.length}টি মাসিক কিস্তি তৈরি হয়েছে।`,
+      titleEn: `Loan Approved & Disbursed (৳${cleanAmount})`,
+      titleBn: `আপনার ঋণ অনুমোদিত ও বিতরণ হয়েছে (৳${cleanAmount})`,
+      bodyEn: `Your 0% interest loan of ৳${cleanAmount} is active via ${params.loan.payoutMethod.toUpperCase()} (${cleanTrx}). ${schedule.length} monthly installment(s) created.`,
+      bodyBn: `আপনার ০% সুদের ৳${cleanAmount} ঋণ অনুমোদিত ও বিতরণ হয়েছে (${params.loan.payoutMethod.toUpperCase()} · ${cleanTrx})। ${schedule.length}টি কিস্তি তৈরি হয়েছে।`,
       category: 'loan',
       linkTab: 'loans',
       read: false,
       createdAt: serverTimestamp(),
+    });
+
+    sendPushNotification({
+      title: `Interest-Free Loan Approved: ৳${cleanAmount}`,
+      body: `${params.loan.memberName} · ${schedule.length}m plan (0% Interest).`,
+      targetAll: true,
+      urlTab: 'loans',
     });
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `loan_requests/${loanId}`);
@@ -555,6 +821,11 @@ export async function disburseLoanWithSchedule(params: {
 export async function approveLoanRepayment(params: {
   installment: LoanInstallment;
   adminUid: string;
+  actorName?: string;
+  overrideMethod?: LoanPayoutMethod;
+  overrideTrxId?: string;
+  overrideNote?: string;
+  overrideDate?: string;
 }): Promise<{ loanCompleted: boolean; remainingBalance: number }> {
   if (!db || !params.installment.id) throw new Error('Invalid loan installment');
   const firestore = db;
@@ -563,6 +834,11 @@ export async function approveLoanRepayment(params: {
 
   let loanCompleted = false;
   let nextRemaining = 0;
+
+  const repMethod = params.overrideMethod || params.installment.repaymentMethod || 'cash';
+  const repTrxId = params.overrideTrxId?.trim() || params.installment.repaymentTrxId || (repMethod === 'cash' ? 'CASH' : 'MANUAL');
+  const repNote = params.overrideNote?.trim() || params.installment.repaymentNote || null;
+  const repDate = params.overrideDate || new Date().toISOString().split('T')[0];
 
   try {
     await runTransaction(firestore, async (tx) => {
@@ -589,8 +865,13 @@ export async function approveLoanRepayment(params: {
 
       tx.update(instRef, {
         status: 'paid',
+        repaymentMethod: repMethod,
+        repaymentTrxId: repTrxId,
+        repaymentNote: repNote,
+        repaymentDate: repDate,
         paidAt: serverTimestamp(),
         verifiedBy: params.adminUid,
+        verifiedByName: params.actorName || null,
         updatedAt: serverTimestamp(),
       });
 
@@ -610,10 +891,12 @@ export async function approveLoanRepayment(params: {
         titleBn: `ঋণ পরিশোধ: ${params.installment.memberName} (কিস্তি #${params.installment.installmentNumber}/${totalCount})`,
         category: 'Loan Repayment',
         amount: instAmount,
-        date: new Date().toISOString().split('T')[0],
+        date: repDate,
+        method: repMethod,
         responsiblePerson: params.installment.memberName,
-        notes: `Due ${params.installment.dueMonth} · ${(params.installment.repaymentMethod || 'cash').toUpperCase()} TrxID: ${params.installment.repaymentTrxId || 'Cash'}`,
+        notes: `Due ${params.installment.dueMonth} · ${repMethod.toUpperCase()} Ref: ${repTrxId}${repNote ? ` · ${repNote}` : ''}`,
         linkedReceiptNumber: `LR-${loanId.slice(0, 6).toUpperCase()}-${params.installment.installmentNumber}`,
+        isPrivateDeposit: false,
         createdBy: params.adminUid,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
@@ -622,18 +905,27 @@ export async function approveLoanRepayment(params: {
 
     await addDoc(collection(firestore, 'notifications'), {
       targetUid: params.installment.memberUid,
-      titleEn: loanCompleted ? 'Loan Fully Repaid!' : `Loan Installment #${params.installment.installmentNumber} Verified`,
-      titleBn: loanCompleted ? 'ঋণ সম্পূর্ণ পরিশোধ হয়েছে!' : `ঋণের কিস্তি #${params.installment.installmentNumber} অনুমোদিত হয়েছে`,
+      titleEn: loanCompleted ? 'Loan Cleared!' : `Loan Installment #${params.installment.installmentNumber} Paid`,
+      titleBn: loanCompleted ? 'ঋণ সম্পূর্ণ পরিশোধ হয়েছে!' : `ঋণের কিস্তি #${params.installment.installmentNumber} পরিশোধিত`,
       bodyEn: loanCompleted
-        ? `Congratulations! Your loan is fully repaid and marked completed.`
-        : `Installment #${params.installment.installmentNumber} (${params.installment.dueMonth}) is verified paid. Remaining balance: ${nextRemaining}.`,
+        ? `Congratulations! Your 0% interest loan is fully cleared (৳0 remaining).`
+        : `Installment #${params.installment.installmentNumber} (৳${params.installment.amount}) recorded via ${repMethod.toUpperCase()}. Remaining: ৳${nextRemaining}.`,
       bodyBn: loanCompleted
-        ? `অভিনন্দন! আপনার ঋণ সম্পূর্ণ পরিশোধ হয়েছে।`
-        : `কিস্তি #${params.installment.installmentNumber} (${params.installment.dueMonth}) অনুমোদিত হয়েছে। অবশিষ্ট বাকি: ${nextRemaining}।`,
+        ? `অভিনন্দন! আপনার ০% সুদের ঋণ সম্পূর্ণ পরিশোধিত হয়েছে (বাকি ৳০)।`
+        : `কিস্তি #${params.installment.installmentNumber} (৳${params.installment.amount}) ${repMethod.toUpperCase()} মাধ্যমে পরিশোধিত। অবশিষ্ট বাকি: ৳${nextRemaining}।`,
       category: 'loan',
       linkTab: 'loans',
       read: false,
       createdAt: serverTimestamp(),
+    });
+
+    sendPushNotification({
+      title: loanCompleted ? 'Loan Cleared!' : `Loan Repayment Recorded`,
+      body: loanCompleted
+        ? `${params.installment.memberName} cleared their 0% interest loan.`
+        : `${params.installment.memberName} paid installment #${params.installment.installmentNumber} (৳${params.installment.amount}). Remaining: ৳${nextRemaining}.`,
+      targetUids: [params.installment.memberUid],
+      urlTab: 'loans',
     });
 
     return { loanCompleted, remainingBalance: nextRemaining };

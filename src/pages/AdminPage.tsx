@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
+  Banknote,
   Calendar,
   CheckCircle2,
   CreditCard,
@@ -40,12 +41,15 @@ import { useToast } from '../context/ToastContext';
 import { EmptyState } from '../components/EmptyState';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { EConsentProofModal } from '../components/EConsent';
+import { ManualDepositSheet } from '../components/ManualDepositSheet';
+import { ManualLoanRepaymentSheet } from '../components/ManualLoanRepaymentSheet';
 import {
   approveLoanRepayment,
   approveMemberAndJoinGroup,
   approvePaymentWithReceipt,
   disburseLoanWithSchedule,
   recordCashInstallment,
+  updateMemberManagerRole,
 } from '../services/adminActions';
 import { sendPushNotification } from '../services/pushService';
 import { safeFileName, uploadFileToStorage } from '../services/storageService';
@@ -90,9 +94,10 @@ function addHoursToLocal(hours: number): string {
 }
 
 export function AdminPage({ navigate }: { navigate: (r: AppRoute) => void }) {
-  const { firebaseUser, isAdmin, orgSettings, paymentSettings, refreshSettings } = useAuth();
+  const { firebaseUser, profile, isAdmin, isManager, isFinanceOfficer, orgSettings, paymentSettings, refreshSettings } = useAuth();
   const { lang, t } = useLanguage();
   const { showToast } = useToast();
+  const isManagerOnly = isManager && !isAdmin;
 
   const currentYear = new Date().getFullYear();
   const [tab, setTab] = useState<AdminTab>('overview');
@@ -102,9 +107,12 @@ export function AdminPage({ navigate }: { navigate: (r: AppRoute) => void }) {
   const [events, setEvents] = useState<EventItem[]>([]);
   const [contacts, setContacts] = useState<DirectoryContact[]>([]);
   const [loans, setLoans] = useState<LoanRequest[]>([]);
-  const [pendingRepayments, setPendingRepayments] = useState<LoanInstallment[]>([]);
+  const [allLoanInstallments, setAllLoanInstallments] = useState<LoanInstallment[]>([]);
   const [activePollsCount, setActivePollsCount] = useState(0);
   const [netBalance, setNetBalance] = useState(0);
+  const [showManualDeposit, setShowManualDeposit] = useState(false);
+  const [manualRepayInst, setManualRepayInst] = useState<LoanInstallment | null>(null);
+  const [togglingManagerUid, setTogglingManagerUid] = useState<string | null>(null);
 
   // Confirm Dialog state
   const [confirmState, setConfirmState] = useState<{
@@ -208,75 +216,80 @@ export function AdminPage({ navigate }: { navigate: (r: AppRoute) => void }) {
 
   const [saving, setSaving] = useState(false);
 
+  // Strict role-based subscriptions: Managers NEVER read users/payments/private deposits
   useEffect(() => {
-    if (!db || !isAdmin) return;
+    if (!db || !isFinanceOfficer) return;
     const firestore = db;
-    const unsubUsers = onSnapshot(query(collection(firestore, 'users'), limit(200)), (s) => {
-      setUsers(s.docs.map((d) => d.data() as UserProfile));
-    }, () => {});
-    const unsubPay = onSnapshot(query(collection(firestore, 'payments'), orderBy('createdAt', 'desc'), limit(100)), (s) => {
-      setPayments(s.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<PaymentSubmission, 'id'>) })));
-    }, () => {});
-    const unsubNotices = onSnapshot(query(collection(firestore, 'notices'), orderBy('createdAt', 'desc'), limit(40)), (s) => {
-      setNotices(s.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<NoticeItem, 'id'>) })));
-    }, () => {});
-    const unsubEvents = onSnapshot(query(collection(firestore, 'events'), orderBy('date', 'desc'), limit(30)), (s) => {
-      setEvents(s.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<EventItem, 'id'>) })));
-    }, () => {});
-    const unsubDir = onSnapshot(query(collection(firestore, 'directory'), limit(50)), (s) => {
-      setContacts(s.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<DirectoryContact, 'id'>) })));
-    }, () => {});
-    const unsubLedger = onSnapshot(query(collection(firestore, 'ledger_entries'), limit(300)), (s) => {
-      let inc = 0;
-      let exp = 0;
-      s.forEach((d) => {
-        const data = d.data() as { type: string; amount: number };
-        if (data.type === 'income') inc += Number(data.amount || 0);
-        else exp += Number(data.amount || 0);
-      });
-      setNetBalance(inc - exp);
-    }, () => {});
-    const unsubLoans = onSnapshot(
-      query(collection(firestore, 'loan_requests'), orderBy('createdAt', 'desc'), limit(100)),
-      (s) => {
-        setLoans(s.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<LoanRequest, 'id'>) })));
-      },
-      () => setLoans([])
-    );
-    const unsubRepay = onSnapshot(
-      query(
-        collection(firestore, 'loan_installments'),
-        where('status', '==', 'pending_verification'),
-        limit(100)
-      ),
-      (s) => {
-        setPendingRepayments(
-          s.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<LoanInstallment, 'id'>) }))
-        );
-      },
-      () => setPendingRepayments([])
+    const unsubs: Array<() => void> = [];
+
+    unsubs.push(
+      onSnapshot(query(collection(firestore, 'ledger_entries'), limit(300)), (s) => {
+        let inc = 0;
+        let exp = 0;
+        s.forEach((d) => {
+          const data = d.data() as { type: string; amount: number };
+          if (data.type === 'income') inc += Number(data.amount || 0);
+          else exp += Number(data.amount || 0);
+        });
+        setNetBalance(inc - exp);
+      }, () => {})
     );
 
-    void (async () => {
-      try {
-        const cnt = await getCountFromServer(query(collection(firestore, 'polls'), where('status', '==', 'active')));
-        setActivePollsCount(cnt.data().count);
-      } catch {
-        setActivePollsCount(0);
-      }
-    })();
+    unsubs.push(
+      onSnapshot(
+        query(collection(firestore, 'loan_requests'), orderBy('createdAt', 'desc'), limit(150)),
+        (s) => {
+          setLoans(s.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<LoanRequest, 'id'>) })));
+        },
+        () => setLoans([])
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(firestore, 'loan_installments'), limit(500)),
+        (s) => {
+          const list = s.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<LoanInstallment, 'id'>) }));
+          list.sort((a, b) => a.dueMonth.localeCompare(b.dueMonth) || a.installmentNumber - b.installmentNumber);
+          setAllLoanInstallments(list);
+        },
+        () => setAllLoanInstallments([])
+      )
+    );
+
+    if (isAdmin) {
+      unsubs.push(
+        onSnapshot(query(collection(firestore, 'users'), limit(200)), (s) => {
+          setUsers(s.docs.map((d) => d.data() as UserProfile));
+        }, () => {}),
+        onSnapshot(query(collection(firestore, 'payments'), orderBy('createdAt', 'desc'), limit(100)), (s) => {
+          setPayments(s.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<PaymentSubmission, 'id'>) })));
+        }, () => {}),
+        onSnapshot(query(collection(firestore, 'notices'), orderBy('createdAt', 'desc'), limit(40)), (s) => {
+          setNotices(s.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<NoticeItem, 'id'>) })));
+        }, () => {}),
+        onSnapshot(query(collection(firestore, 'events'), orderBy('date', 'desc'), limit(30)), (s) => {
+          setEvents(s.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<EventItem, 'id'>) })));
+        }, () => {}),
+        onSnapshot(query(collection(firestore, 'directory'), limit(50)), (s) => {
+          setContacts(s.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<DirectoryContact, 'id'>) })));
+        }, () => {})
+      );
+
+      void (async () => {
+        try {
+          const cnt = await getCountFromServer(query(collection(firestore, 'polls'), where('status', '==', 'active')));
+          setActivePollsCount(cnt.data().count);
+        } catch {
+          setActivePollsCount(0);
+        }
+      })();
+    }
 
     return () => {
-      unsubUsers();
-      unsubPay();
-      unsubNotices();
-      unsubEvents();
-      unsubDir();
-      unsubLedger();
-      unsubLoans();
-      unsubRepay();
+      unsubs.forEach((fn) => fn());
     };
-  }, [isAdmin]);
+  }, [isAdmin, isFinanceOfficer]);
 
   // Listen to selected year's installment schedule & overrides
   useEffect(() => {
@@ -352,18 +365,22 @@ export function AdminPage({ navigate }: { navigate: (r: AppRoute) => void }) {
   const pendingUsers = useMemo(() => users.filter((u) => u.status === 'pending'), [users]);
   const pendingPayments = useMemo(() => payments.filter((p) => p.status === 'pending'), [payments]);
   const pendingLoans = useMemo(() => loans.filter((l) => l.status === 'pending'), [loans]);
+  const pendingRepayments = useMemo(
+    () => allLoanInstallments.filter((i) => i.status === 'pending_verification'),
+    [allLoanInstallments]
+  );
   const awaitingDisbursementLoans = useMemo(
     () => loans.filter((l) => l.status === 'approved_awaiting_disbursement'),
     [loans]
   );
   const currency = orgSettings?.currency || '৳';
 
-  if (!firebaseUser || !isAdmin) {
+  if (!firebaseUser || !isFinanceOfficer) {
     return (
       <div className="p-5 pt-10">
         <EmptyState
           icon={Lock}
-          title={lang === 'bn' ? 'অ্যাডমিন অ্যাক্সেস প্রয়োজন' : 'Admin access required'}
+          title={lang === 'bn' ? 'অ্যাডমিন / ম্যানেজার অ্যাক্সেস প্রয়োজন' : 'Admin or Manager access required'}
           actionLabel={t('back')}
           onAction={() => navigate('home')}
         />
@@ -609,6 +626,28 @@ export function AdminPage({ navigate }: { navigate: (r: AppRoute) => void }) {
     });
   };
 
+  const handleToggleManager = async (u: UserProfile) => {
+    const makeManager = u.role !== 'manager';
+    setTogglingManagerUid(u.uid);
+    try {
+      await updateMemberManagerRole({ targetUser: u, makeManager });
+      showToast(
+        makeManager
+          ? lang === 'bn'
+            ? `${u.fullName}-কে Manager করা হয়েছে।`
+            : `${u.fullName} promoted to Manager.`
+          : lang === 'bn'
+            ? `${u.fullName}-কে সাধারণ সদস্যে পরিবর্তন করা হয়েছে।`
+            : `${u.fullName} changed to General Member.`,
+        'success'
+      );
+    } catch (err) {
+      showToast(formatFriendlyError(err, lang), 'error');
+    } finally {
+      setTogglingManagerUid(null);
+    }
+  };
+
   const handleApprovePayment = async (p: PaymentSubmission) => {
     setSaving(true);
     try {
@@ -714,11 +753,12 @@ export function AdminPage({ navigate }: { navigate: (r: AppRoute) => void }) {
       await disburseLoanWithSchedule({
         loan: disbursingLoan,
         adminUid: firebaseUser.uid,
+        actorName: profile?.fullName || (isAdmin ? 'Admin' : 'Manager'),
         trxId: disburseTrxId,
         note: disburseNote,
       });
       showToast(
-        lang === 'bn' ? 'ঋণ বিতরণ নিশ্চিত ও কিস্তি তৈরি হয়েছে।' : 'Loan disbursed & installments generated.',
+        lang === 'bn' ? 'ঋণ অনুমোদিত ও বিতরণ নিশ্চিত, কিস্তি তৈরি হয়েছে।' : 'Loan approved, disbursed & installments generated.',
         'success'
       );
       setDisbursingLoan(null);
@@ -753,7 +793,11 @@ export function AdminPage({ navigate }: { navigate: (r: AppRoute) => void }) {
   const handleApproveRepayment = async (inst: LoanInstallment) => {
     setSaving(true);
     try {
-      const res = await approveLoanRepayment({ installment: inst, adminUid: firebaseUser.uid });
+      const res = await approveLoanRepayment({
+        installment: inst,
+        adminUid: firebaseUser.uid,
+        actorName: profile?.fullName || (isAdmin ? 'Admin' : 'Manager'),
+      });
       showToast(
         res.loanCompleted
           ? lang === 'bn' ? 'কিস্তি অনুমোদিত — ঋণ সম্পূর্ণ পরিশোধ হয়েছে!' : 'Repayment verified — loan completed!'
@@ -1054,15 +1098,21 @@ export function AdminPage({ navigate }: { navigate: (r: AppRoute) => void }) {
   };
 
   const loanActionCount = pendingLoans.length + awaitingDisbursementLoans.length + pendingRepayments.length;
-  const tabs: { id: AdminTab; label: string }[] = [
-    { id: 'overview', label: 'KPI' },
-    { id: 'schedule', label: t('feeRules') },
-    { id: 'members', label: `${t('members')} (${pendingUsers.length})` },
-    { id: 'payments', label: `TrxID (${pendingPayments.length})` },
-    { id: 'loans', label: `${lang === 'bn' ? 'ঋণ' : 'Loans'} (${loanActionCount})` },
-    { id: 'content', label: lang === 'bn' ? 'নোটিশ/কনটেন্ট' : 'Content' },
-    { id: 'settings', label: t('orgSettings') },
-  ];
+  const tabs: { id: AdminTab; label: string }[] = isManagerOnly
+    ? [
+        { id: 'overview', label: lang === 'bn' ? 'ম্যানেজার টুলস' : 'Manager Tools' },
+        { id: 'loans', label: `${lang === 'bn' ? 'ঋণ / কিস্তি' : 'Loans'} (${loanActionCount})` },
+      ]
+    : [
+        { id: 'overview', label: 'KPI' },
+        { id: 'schedule', label: t('feeRules') },
+        { id: 'members', label: `${t('members')} (${pendingUsers.length})` },
+        { id: 'payments', label: `TrxID (${pendingPayments.length})` },
+        { id: 'loans', label: `${lang === 'bn' ? 'ঋণ' : 'Loans'} (${loanActionCount})` },
+        { id: 'content', label: lang === 'bn' ? 'নোটিশ/কনটেন্ট' : 'Content' },
+        { id: 'settings', label: t('orgSettings') },
+      ];
+  const effectiveTab: AdminTab = isManagerOnly && tab !== 'overview' && tab !== 'loans' ? 'overview' : tab;
 
   const publishedMonthsCount = Object.values(schedule?.months || {}).filter(
     (r) => r?.active && Number(r.amount) > 0
@@ -1070,7 +1120,7 @@ export function AdminPage({ navigate }: { navigate: (r: AppRoute) => void }) {
 
   return (
     <div className="p-4 pb-10 space-y-5 animate-fade-up">
-      <div className="flex items-center justify-between">
+      <div className="flex items-center justify-between gap-2">
         <button
           onClick={() => navigate('home')}
           className="min-h-[40px] px-2 -ml-2 flex items-center gap-1 text-sm text-slate-600 dark:text-slate-300"
@@ -1078,12 +1128,32 @@ export function AdminPage({ navigate }: { navigate: (r: AppRoute) => void }) {
           <ArrowLeft className="w-4 h-4" />
           {t('back')}
         </button>
-        <h1 className="text-base font-bold text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
-          <Shield className="w-4 h-4 text-amber-500" />
-          {t('adminPanel')}
+        <h1 className="text-base font-bold text-slate-900 dark:text-slate-100 flex items-center gap-1.5 truncate">
+          <Shield className="w-4 h-4 text-amber-500 shrink-0" />
+          <span className="truncate">
+            {isManagerOnly
+              ? lang === 'bn'
+                ? 'ম্যানেজার টুলস'
+                : 'Manager Tools'
+              : t('adminPanel')}
+          </span>
         </h1>
-        <div className="w-10" />
+        <div className="w-8" />
       </div>
+
+      {/* Prominent Manual Cash / Deposit Entry CTA for Admin, Super Admin & Manager */}
+      <button
+        type="button"
+        onClick={() => setShowManualDeposit(true)}
+        className="w-full min-h-[48px] px-4 rounded-2xl bg-[#064e3b] hover:bg-[#043d2e] text-white text-sm font-extrabold flex items-center justify-center gap-2 shadow-sm border border-[#d4af37]/50 press-spring"
+      >
+        <Banknote className="w-4 h-4 text-[#f5c646]" />
+        <span>
+          {lang === 'bn'
+            ? 'ক্যাশ / জমা এন্ট্রি (Add Deposit)'
+            : 'Add Deposit / Manual Entry'}
+        </span>
+      </button>
 
       {/* Scrollable Tabs */}
       <div className="flex gap-1.5 overflow-x-auto no-scrollbar pb-1">
@@ -1092,7 +1162,7 @@ export function AdminPage({ navigate }: { navigate: (r: AppRoute) => void }) {
             key={tb.id}
             onClick={() => setTab(tb.id)}
             className={`min-h-[38px] px-3.5 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
-              tab === tb.id
+              effectiveTab === tb.id
                 ? 'bg-emerald-800 text-white shadow-xs'
                 : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300'
             }`}
@@ -1103,51 +1173,85 @@ export function AdminPage({ navigate }: { navigate: (r: AppRoute) => void }) {
       </div>
 
       {/* OVERVIEW */}
-      {tab === 'overview' && (
+      {effectiveTab === 'overview' && (
         <div className="grid grid-cols-2 gap-3">
-          {[
-            { label: t('activeMembers'), value: toLocalDigits(activeUsers.length, lang) },
-            { label: t('pendingApplicants'), value: toLocalDigits(pendingUsers.length, lang) },
-            { label: t('pendingPayments'), value: toLocalDigits(pendingPayments.length, lang) },
-            { label: t('activePolls'), value: toLocalDigits(activePollsCount, lang) },
-          ].map((kpi) => (
-            <div
-              key={kpi.label}
-              className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4"
-            >
-              <div className="text-xs text-slate-500 dark:text-slate-400">{kpi.label}</div>
-              <div className="text-2xl font-bold text-emerald-900 dark:text-emerald-300 tabular-nums mt-1">
-                {kpi.value}
-              </div>
-            </div>
-          ))}
-          <div className="col-span-2 rounded-2xl bg-emerald-royal-gradient text-white p-5">
-            <div className="text-xs text-emerald-100/80">{t('netFundBalance')}</div>
-            <div className="text-2xl font-bold tabular-nums mt-1">
-              {formatCurrency(netBalance, currency, lang)}
-            </div>
-          </div>
-          <button
-            onClick={() => setTab('schedule')}
-            className="col-span-2 rounded-2xl bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-800 p-4 flex items-center justify-between text-left hover:border-emerald-500 transition-colors"
-          >
-            <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 flex items-center justify-center">
-                <SlidersHorizontal className="w-5 h-5 text-emerald-700 dark:text-emerald-400" />
-              </div>
-              <div>
-                <div className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                  {t('installmentSchedule')}
-                </div>
+          {isManagerOnly ? (
+            <>
+              <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4">
                 <div className="text-xs text-slate-500 dark:text-slate-400">
-                  {toLocalDigits(schedYear, lang)} · {toLocalDigits(publishedMonthsCount, lang)} / {toLocalDigits(12, lang)} {t('publishedMonthsSummary')}
+                  {lang === 'bn' ? 'অপেক্ষমাণ ঋণ' : 'Pending Loans'}
+                </div>
+                <div className="text-2xl font-bold text-amber-700 dark:text-amber-300 tabular-nums mt-1">
+                  {toLocalDigits(pendingLoans.length, lang)}
                 </div>
               </div>
-            </div>
-            <span className="text-xs font-semibold text-emerald-700 dark:text-emerald-400">
-              {t('edit')} →
-            </span>
-          </button>
+              <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4">
+                <div className="text-xs text-slate-500 dark:text-slate-400">
+                  {lang === 'bn' ? 'কিস্তি যাচাই বাকি' : 'Pending Repayments'}
+                </div>
+                <div className="text-2xl font-bold text-emerald-900 dark:text-emerald-300 tabular-nums mt-1">
+                  {toLocalDigits(pendingRepayments.length, lang)}
+                </div>
+              </div>
+              <div className="col-span-2 rounded-2xl bg-emerald-royal-gradient text-white p-5">
+                <div className="text-xs text-emerald-100/80">{t('netFundBalance')}</div>
+                <div className="text-2xl font-bold tabular-nums mt-1">
+                  {formatCurrency(netBalance, currency, lang)}
+                </div>
+              </div>
+              <div className="col-span-2 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 p-3.5 text-xs text-amber-900 dark:text-amber-200 leading-relaxed">
+                {lang === 'bn'
+                  ? 'ম্যানেজার অনুমতি: আপনি সদস্যদের ক্যাশ/জমা এন্ট্রি, ঋণ অনুমোদন/বিতরণ ও কিস্তি রেকর্ড করতে পারবেন। অ্যাডমিন পরিবর্তন, সেটিংস, মুছে ফেলা এবং সকল সদস্যের জমার তালিকা শুধু অ্যাডমিনদের জন্য সংরক্ষিত।'
+                  : 'Manager Permissions: You can add manual deposits, approve/disburse loans, and record loan repayments. Admin roles, settings, record deletions, and all-members deposit breakdowns remain restricted to Admins.'}
+              </div>
+            </>
+          ) : (
+            <>
+              {[
+                { label: t('activeMembers'), value: toLocalDigits(activeUsers.length, lang) },
+                { label: t('pendingApplicants'), value: toLocalDigits(pendingUsers.length, lang) },
+                { label: t('pendingPayments'), value: toLocalDigits(pendingPayments.length, lang) },
+                { label: t('activePolls'), value: toLocalDigits(activePollsCount, lang) },
+              ].map((kpi) => (
+                <div
+                  key={kpi.label}
+                  className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4"
+                >
+                  <div className="text-xs text-slate-500 dark:text-slate-400">{kpi.label}</div>
+                  <div className="text-2xl font-bold text-emerald-900 dark:text-emerald-300 tabular-nums mt-1">
+                    {kpi.value}
+                  </div>
+                </div>
+              ))}
+              <div className="col-span-2 rounded-2xl bg-emerald-royal-gradient text-white p-5">
+                <div className="text-xs text-emerald-100/80">{t('netFundBalance')}</div>
+                <div className="text-2xl font-bold tabular-nums mt-1">
+                  {formatCurrency(netBalance, currency, lang)}
+                </div>
+              </div>
+              <button
+                onClick={() => setTab('schedule')}
+                className="col-span-2 rounded-2xl bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-800 p-4 flex items-center justify-between text-left hover:border-emerald-500 transition-colors"
+              >
+                <div className="flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 flex items-center justify-center">
+                    <SlidersHorizontal className="w-5 h-5 text-emerald-700 dark:text-emerald-400" />
+                  </div>
+                  <div>
+                    <div className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                      {t('installmentSchedule')}
+                    </div>
+                    <div className="text-xs text-slate-500 dark:text-slate-400">
+                      {toLocalDigits(schedYear, lang)} · {toLocalDigits(publishedMonthsCount, lang)} / {toLocalDigits(12, lang)} {t('publishedMonthsSummary')}
+                    </div>
+                  </div>
+                </div>
+                <span className="text-xs font-semibold text-emerald-700 dark:text-emerald-400">
+                  {t('edit')} →
+                </span>
+              </button>
+            </>
+          )}
         </div>
       )}
 
@@ -1526,31 +1630,68 @@ export function AdminPage({ navigate }: { navigate: (r: AppRoute) => void }) {
             {activeUsers.length === 0 ? (
               <EmptyState icon={Users} title={t('noMembersYet')} />
             ) : (
-              activeUsers.map((u) => (
-                <div key={u.uid} className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3.5 flex items-center justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="text-sm font-bold truncate">{u.fullName}</div>
-                    <div className="text-[11px] text-slate-500 font-mono-data truncate">{u.memberId || '—'} · {u.designation || u.role}</div>
+              activeUsers.map((u) => {
+                const isTargetAdmin = u.role === 'admin' || u.role === 'super_admin';
+                const isTargetManager = u.role === 'manager';
+                return (
+                  <div key={u.uid} className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3.5 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span className="text-sm font-bold truncate">{u.fullName}</span>
+                          {isTargetManager && (
+                            <span className="px-1.5 py-0.5 rounded-full bg-amber-100 dark:bg-amber-950/70 border border-amber-400/70 text-amber-900 dark:text-amber-300 text-[9px] font-extrabold uppercase shrink-0">
+                              Manager
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[11px] text-slate-500 font-mono-data truncate">
+                          {u.memberId || '—'} · {u.designation || u.role}
+                        </div>
+                      </div>
+                      <div className="flex gap-1.5 shrink-0">
+                        <button
+                          onClick={() => {
+                            setCashYear(schedYear);
+                            setCashUser(u);
+                          }}
+                          className="min-h-[34px] px-2.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 text-[11px] font-semibold"
+                        >
+                          Cash
+                        </button>
+                        <button
+                          onClick={() => handleToggleMemberActive(u)}
+                          className="min-h-[34px] px-2.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-[11px] font-semibold"
+                        >
+                          {u.status === 'active' ? 'Pause' : 'Enable'}
+                        </button>
+                      </div>
+                    </div>
+                    {isAdmin && !isTargetAdmin && (
+                      <button
+                        type="button"
+                        disabled={togglingManagerUid === u.uid}
+                        onClick={() => void handleToggleManager(u)}
+                        className={`w-full min-h-[34px] rounded-xl text-[11px] font-bold border transition-colors ${
+                          isTargetManager
+                            ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-300 dark:border-amber-700 text-amber-800 dark:text-amber-300'
+                            : 'bg-slate-50 dark:bg-slate-800/70 border-slate-200 dark:border-slate-700 text-emerald-800 dark:text-emerald-300'
+                        }`}
+                      >
+                        {togglingManagerUid === u.uid
+                          ? t('loading')
+                          : isTargetManager
+                            ? lang === 'bn'
+                              ? 'Manager পদ সরান'
+                              : 'Remove Manager'
+                            : lang === 'bn'
+                              ? 'Manager নিয়োগ করুন'
+                              : 'Make Manager'}
+                      </button>
+                    )}
                   </div>
-                  <div className="flex gap-1.5 shrink-0">
-                    <button
-                      onClick={() => {
-                        setCashYear(schedYear);
-                        setCashUser(u);
-                      }}
-                      className="min-h-[34px] px-2.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 text-[11px] font-semibold"
-                    >
-                      Cash
-                    </button>
-                    <button
-                      onClick={() => handleToggleMemberActive(u)}
-                      className="min-h-[34px] px-2.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-[11px] font-semibold"
-                    >
-                      {u.status === 'active' ? 'Pause' : 'Enable'}
-                    </button>
-                  </div>
-                </div>
-              ))
+                );
+              })
             )}
           </section>
         </div>
@@ -1675,12 +1816,13 @@ export function AdminPage({ navigate }: { navigate: (r: AppRoute) => void }) {
                   <div className="flex gap-2">
                     <button
                       onClick={() => {
-                        setApprovingLoan(l);
-                        setLoanManagerUid(firebaseUser.uid);
+                        setDisbursingLoan(l);
+                        setDisburseTrxId('');
+                        setDisburseNote('');
                       }}
                       className="flex-1 min-h-[40px] rounded-xl bg-emerald-800 text-white text-xs font-semibold"
                     >
-                      {lang === 'bn' ? 'অনুমোদন ও দায়িত্ব দিন' : 'Approve & Assign'}
+                      {lang === 'bn' ? 'অনুমোদন ও বিতরণ (কিস্তি তৈরি)' : 'Approve & Disburse'}
                     </button>
                     <button
                       onClick={() => {
@@ -1743,23 +1885,48 @@ export function AdminPage({ navigate }: { navigate: (r: AppRoute) => void }) {
             ) : (
               loans
                 .filter((l) => l.status === 'disbursed' || l.status === 'completed')
-                .map((l) => (
-                  <div key={l.id} className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3.5 flex items-center justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="text-xs font-bold truncate">{l.memberName} ({l.memberId || '—'})</div>
-                      <div className="text-[11px] text-slate-500 tabular-nums">
-                        {lang === 'bn' ? 'বাকি' : 'Rem.'}: {formatCurrency(l.remainingBalance || 0, currency, lang)} · {toLocalDigits(l.paidInstallments || 0, lang)}/{toLocalDigits(l.totalInstallments || l.durationMonths, lang)}
+                .map((l) => {
+                  const unpaidInsts = allLoanInstallments.filter(
+                    (i) => i.loanId === l.id && i.status === 'unpaid'
+                  );
+                  return (
+                    <div key={l.id} className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3.5 space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold truncate">{l.memberName} ({l.memberId || '—'})</div>
+                          <div className="text-[11px] text-slate-500 tabular-nums">
+                            {lang === 'bn' ? 'বাকি' : 'Due'}: {formatCurrency(l.remainingBalance || 0, currency, lang)} · {toLocalDigits(l.paidInstallments || 0, lang)}/{toLocalDigits(l.totalInstallments || l.durationMonths, lang)} · 0% Int.
+                          </div>
+                        </div>
+                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${
+                          l.status === 'completed'
+                            ? 'bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300'
+                            : 'bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300'
+                        }`}>
+                          {l.status === 'completed' ? (lang === 'bn' ? 'Cleared (পরিশোধিত)' : 'Cleared') : (lang === 'bn' ? 'Active Due (বাকি)' : 'Active Due')}
+                        </span>
                       </div>
+                      {unpaidInsts.length > 0 && (
+                        <div className="space-y-1.5 pt-1 border-t border-slate-100 dark:border-slate-800">
+                          {unpaidInsts.slice(0, 3).map((inst) => (
+                            <div key={inst.id} className="flex items-center justify-between gap-2 text-[11px]">
+                              <span className="text-slate-600 dark:text-slate-300 truncate">
+                                #{toLocalDigits(inst.installmentNumber, lang)} · {formatBillingMonth(inst.dueMonth, lang)} · {formatCurrency(inst.amount, currency, lang)}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => setManualRepayInst(inst)}
+                                className="min-h-[28px] px-2.5 rounded-lg bg-amber-500/20 border border-amber-500/50 text-amber-800 dark:text-amber-300 font-bold shrink-0"
+                              >
+                                {lang === 'bn' ? 'পরিশোধ এন্ট্রি' : 'Record Repay'}
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
                     </div>
-                    <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${
-                      l.status === 'completed'
-                        ? 'bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300'
-                        : 'bg-amber-50 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300'
-                    }`}>
-                      {l.status === 'completed' ? (lang === 'bn' ? 'পরিশোধিত' : 'Completed') : (lang === 'bn' ? 'চলমান' : 'Active')}
-                    </span>
-                  </div>
-                ))
+                  );
+                })
             )}
           </section>
         </div>
@@ -2110,6 +2277,7 @@ export function AdminPage({ navigate }: { navigate: (r: AppRoute) => void }) {
             <select value={assignRole} onChange={(e) => setAssignRole(e.target.value as UserRole)} className="w-full min-h-[42px] px-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm">
               <option value="member">General Member</option>
               <option value="committee">Committee</option>
+              <option value="manager">Manager</option>
               <option value="admin">Admin</option>
             </select>
             <button disabled={saving} onClick={() => void handleApproveMember()} className="w-full min-h-[46px] rounded-2xl bg-emerald-800 text-white text-sm font-semibold disabled:opacity-50">
@@ -2290,6 +2458,17 @@ export function AdminPage({ navigate }: { navigate: (r: AppRoute) => void }) {
         loading={confirmBusy}
         onConfirm={() => void runConfirm()}
         onCancel={() => setConfirmState(null)}
+      />
+
+      <ManualDepositSheet
+        isOpen={showManualDeposit}
+        onClose={() => setShowManualDeposit(false)}
+      />
+
+      <ManualLoanRepaymentSheet
+        installment={manualRepayInst}
+        isOpen={Boolean(manualRepayInst)}
+        onClose={() => setManualRepayInst(null)}
       />
     </div>
   );

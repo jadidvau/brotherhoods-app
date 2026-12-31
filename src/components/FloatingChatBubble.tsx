@@ -9,12 +9,14 @@ import {
   addDoc,
   collection,
   doc,
+  getDocs,
   limit,
   onSnapshot,
   orderBy,
   query,
   serverTimestamp,
   updateDoc,
+  where,
 } from 'firebase/firestore';
 import { db } from '../config/firebase';
 import { DEFAULT_LOGO_URL, OFFICIAL_GROUP_ID } from '../config/appVersion';
@@ -27,9 +29,21 @@ import {
   applyMentionSelection,
   detectMentionTrigger,
 } from './MentionAutocomplete';
+import {
+  MessageInfoSheet,
+  MessageReceiptTicks,
+  SeenByRow,
+} from './MessageReceiptUI';
+import {
+  buildReceiptMemberDirectory,
+  computeLastSeenViewersByMessage,
+  getMessageReceiptStatus,
+  queueMessagesDelivered,
+  queueMessagesSeen,
+} from '../services/chatReceiptService';
 import { showMentionAlert } from '../services/localNotificationService';
 import { sendPushNotification } from '../services/pushService';
-import type { AppRoute, ChatGroup, ChatGroupMember, ChatMessage } from '../types';
+import type { AppRoute, ChatGroup, ChatGroupMember, ChatMessage, PublicMember } from '../types';
 import {
   getChatBubbleAlertsEnabled,
   getChatBubbleEnabled,
@@ -110,6 +124,7 @@ export function FloatingChatBubble({
   const [activeGroupId, setActiveGroupId] = useState<string>('');
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [groupMembers, setGroupMembers] = useState<ChatGroupMember[]>([]);
+  const [publicMembers, setPublicMembers] = useState<PublicMember[]>([]);
   const [unreadCount, setUnreadCount] = useState(0);
   const [hasUnreadMention, setHasUnreadMention] = useState(false);
   const [previewMsg, setPreviewMsg] = useState<ChatMessage | null>(null);
@@ -121,7 +136,7 @@ export function FloatingChatBubble({
   const [mentionTriggerStart, setMentionTriggerStart] = useState<number>(-1);
   const [mentionTriggerLen, setMentionTriggerLen] = useState<number>(0);
   const [sending, setSending] = useState(false);
-  const [emojiPickerMsgId, setEmojiPickerMsgId] = useState<string | null>(null);
+  const [infoMsg, setInfoMsg] = useState<ChatMessage | null>(null);
   const [inputFocused, setInputFocused] = useState(false);
   const [modalOpen, setModalOpen] = useState(false);
 
@@ -224,7 +239,8 @@ export function FloatingChatBubble({
     [groups, activeGroupId]
   );
 
-  // Mark group read when opening full Chat screen or Quick-Chat Popup
+  // Mark group read & Firestore seenBy ONLY when Quick-Chat Popup is open AND tab is visible
+  // (Full Group Chat route handles its own seenBy only after a specific group is opened.)
   useEffect(() => {
     if (!firebaseUser?.uid || !activeGroupId) return;
     if (currentRoute === 'chat' || open) {
@@ -234,7 +250,33 @@ export function FloatingChatBubble({
       setHasUnreadMention(false);
       setPreviewMsg(null);
     }
+    if (!open) return;
+
+    queueMessagesSeen(activeGroupId, messages, firebaseUser.uid);
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        queueMessagesSeen(activeGroupId, messages, firebaseUser.uid);
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => document.removeEventListener('visibilitychange', onVisibilityChange);
   }, [currentRoute, open, firebaseUser?.uid, activeGroupId, messages]);
+
+  // Lazy one-time fetch of active public_members when Quick-Chat Popup opens for accurate Seen/Delivered names
+  useEffect(() => {
+    if (!open || !db || !isActiveMember || publicMembers.length > 0) return;
+    let cancelled = false;
+    getDocs(query(collection(db, 'public_members'), where('status', '==', 'active'), limit(200)))
+      .then((snap) => {
+        if (cancelled) return;
+        setPublicMembers(snap.docs.map((d) => d.data() as PublicMember));
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [open, isActiveMember, publicMembers.length]);
 
   // Listen to member roster for accurate mention pill highlighting & resolution
   useEffect(() => {
@@ -270,6 +312,32 @@ export function FloatingChatBubble({
     [groupMembers, firebaseUser?.uid]
   );
 
+  const receiptDirectory = useMemo(
+    () => buildReceiptMemberDirectory(groupMembers, publicMembers, messages),
+    [groupMembers, publicMembers, messages]
+  );
+
+  const lastSeenByMsgMap = useMemo(
+    () => computeLastSeenViewersByMessage(messages),
+    [messages]
+  );
+
+  const latestMyMsgId = useMemo(() => {
+    if (!firebaseUser?.uid) return '';
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      const m = messages[i];
+      if (m.id && m.senderId === firebaseUser.uid && !m.deleted && m.type !== 'system') {
+        return m.id;
+      }
+    }
+    return '';
+  }, [messages, firebaseUser?.uid]);
+
+  const liveInfoMsg = useMemo(
+    () => (infoMsg?.id ? messages.find((m) => m.id === infoMsg.id) || infoMsg : null),
+    [infoMsg, messages]
+  );
+
   // Listen to recent real Firestore messages for active group
   useEffect(() => {
     if (!db || !firebaseUser?.uid || !isActiveMember || !activeGroupId) {
@@ -291,11 +359,17 @@ export function FloatingChatBubble({
         const lastSeen = getLastSeenGroupMs(firebaseUser.uid, activeGroupId);
         const onChatOrPopup = currentRoute === 'chat' || open;
 
+        // Always mark received messages from others as delivered to this device/account
+        queueMessagesDelivered(activeGroupId, list, firebaseUser.uid);
+
         if (onChatOrPopup) {
           const newestMs = list.reduce((m, x) => Math.max(m, toMillis(x.createdAt)), Date.now());
           setLastSeenGroupMs(firebaseUser.uid, activeGroupId, newestMs);
           setUnreadCount(0);
           setHasUnreadMention(false);
+          if (open) {
+            queueMessagesSeen(activeGroupId, list, firebaseUser.uid);
+          }
         } else {
           const unread = list.filter(
             (m) => m.senderId !== firebaseUser.uid && !m.deleted && toMillis(m.createdAt) > lastSeen
@@ -527,7 +601,10 @@ export function FloatingChatBubble({
         reactions: {},
         edited: false,
         deleted: false,
-        seenByCount: 1,
+        deliveredTo: [],
+        seenBy: [],
+        seenAt: {},
+        seenByCount: 0,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
@@ -587,7 +664,6 @@ export function FloatingChatBubble({
     } else {
       current[emoji] = Array.from(list);
     }
-    setEmojiPickerMsgId(null);
     try {
       await updateDoc(doc(db, 'groups', activeGroup.id, 'messages', msg.id), {
         reactions: current,
@@ -779,6 +855,7 @@ export function FloatingChatBubble({
                   const reactionEntries = Object.entries(msg.reactions || {}).filter(
                     ([, users]) => Array.isArray(users) && users.length > 0
                   );
+                  const viewerUidsHere = msg.id ? lastSeenByMsgMap.get(msg.id) || [] : [];
                   return (
                     <div
                       key={msg.id}
@@ -791,9 +868,7 @@ export function FloatingChatBubble({
                       )}
                       <button
                         type="button"
-                        onClick={() =>
-                          setEmojiPickerMsgId((prev) => (prev === msg.id ? null : msg.id || null))
-                        }
+                        onClick={() => setInfoMsg(msg)}
                         className={`max-w-[82%] rounded-2xl px-3.5 py-2 text-left text-xs leading-relaxed shadow-xs transition-transform active:scale-[0.99] ${
                           isMine
                             ? 'bg-emerald-800 text-white rounded-br-md'
@@ -829,11 +904,19 @@ export function FloatingChatBubble({
                           )}
                         </div>
                         <div
-                          className={`text-[9px] mt-1 tabular-nums text-right ${
+                          className={`flex items-center justify-end gap-1 text-[9px] mt-1 tabular-nums ${
                             isMine ? 'text-emerald-200' : 'text-slate-400'
                           }`}
                         >
-                          {formatTime(msg.createdAt, lang)}
+                          <span>{formatTime(msg.createdAt, lang)}</span>
+                          {isMine && !msg.deleted && (
+                            <MessageReceiptTicks
+                              status={getMessageReceiptStatus(msg)}
+                              lang={lang}
+                              showLabel={msg.id === latestMyMsgId}
+                              onDark
+                            />
+                          )}
                         </div>
                       </button>
 
@@ -858,20 +941,17 @@ export function FloatingChatBubble({
                         </div>
                       )}
 
-                      {/* Quick Emoji Picker */}
-                      {emojiPickerMsgId === msg.id && !msg.deleted && (
-                        <div className="mt-1 flex items-center gap-1 rounded-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 shadow-md px-2 py-1">
-                          {QUICK_EMOJIS.map((em) => (
-                            <button
-                              key={em}
-                              type="button"
-                              onClick={() => void toggleReaction(msg, em)}
-                              className="w-7 h-7 rounded-full hover:bg-slate-100 dark:hover:bg-slate-700 text-sm flex items-center justify-center transition-transform hover:scale-110"
-                            >
-                              {em}
-                            </button>
-                          ))}
-                        </div>
+                      {/* Meta Messenger-style Seen By Row */}
+                      {msg.type !== 'system' && !msg.deleted && viewerUidsHere.length > 0 && (
+                        <SeenByRow
+                          viewerUids={viewerUidsHere}
+                          directory={receiptDirectory}
+                          lang={lang}
+                          align={isMine ? 'end' : 'start'}
+                          maxNames={2}
+                          compact
+                          onClick={() => setInfoMsg(msg)}
+                        />
                       )}
                     </div>
                   );
@@ -932,6 +1012,19 @@ export function FloatingChatBubble({
           </div>
         </div>
       )}
+
+      {/* Compact Message Info / Seen By + Quick Reactions Sheet */}
+      <MessageInfoSheet
+        message={liveInfoMsg}
+        directory={receiptDirectory}
+        lang={lang}
+        currentUid={firebaseUser.uid}
+        quickEmojis={QUICK_EMOJIS}
+        onQuickReact={(m, em) => {
+          void toggleReaction(m, em);
+        }}
+        onClose={() => setInfoMsg(null)}
+      />
     </>
   );
 }

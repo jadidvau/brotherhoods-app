@@ -3,6 +3,7 @@ import {
   ArrowDownLeft,
   ArrowLeft,
   ArrowUpRight,
+  Banknote,
   Lock,
   Plus,
   Wallet,
@@ -32,8 +33,9 @@ import { useToast } from '../context/ToastContext';
 import { EmptyState } from '../components/EmptyState';
 import { MembersOnlyGate } from '../components/MembersOnlyGate';
 import { CardSkeleton } from '../components/Skeletons';
+import { ManualDepositSheet } from '../components/ManualDepositSheet';
 import { safeFileName, uploadFileToStorage } from '../services/storageService';
-import type { AppRoute, LedgerEntry } from '../types';
+import type { AppRoute, LedgerEntry, LoanRequest } from '../types';
 import {
   formatCurrency,
   LEDGER_CATEGORIES,
@@ -42,14 +44,16 @@ import {
 import { formatFriendlyError } from '../utils/firestoreErrors';
 
 export function LedgerPage({ navigate }: { navigate: (r: AppRoute) => void }) {
-  const { firebaseUser, isAdmin, isActiveMember, orgSettings } = useAuth();
+  const { firebaseUser, isAdmin, isFinanceOfficer, isActiveMember, orgSettings } = useAuth();
   const { lang, t } = useLanguage();
   const { showToast } = useToast();
 
   const [entries, setEntries] = useState<LedgerEntry[]>([]);
+  const [loans, setLoans] = useState<LoanRequest[]>([]);
   const [loading, setLoading] = useState(true);
   const [filter, setFilter] = useState<'all' | 'income' | 'expense'>('all');
   const [showAdd, setShowAdd] = useState(false);
+  const [showManualDeposit, setShowManualDeposit] = useState(false);
 
   // Add form state
   const [type, setType] = useState<'income' | 'expense'>('expense');
@@ -78,18 +82,40 @@ export function LedgerPage({ navigate }: { navigate: (r: AppRoute) => void }) {
       },
       () => setLoading(false)
     );
-    return () => unsub();
+    const unsubLoans = onSnapshot(
+      query(collection(db, 'loan_requests'), limit(200)),
+      (snap) => {
+        setLoans(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<LoanRequest, 'id'>) })));
+      },
+      () => setLoans([])
+    );
+    return () => {
+      unsub();
+      unsubLoans();
+    };
   }, [canView]);
 
   const totals = useMemo(() => {
     let income = 0;
+    let totalCollected = 0;
     let expense = 0;
     for (const e of entries) {
-      if (e.type === 'income') income += Number(e.amount || 0);
-      else expense += Number(e.amount || 0);
+      const amt = Number(e.amount || 0);
+      if (e.type === 'income') {
+        income += amt;
+        if (e.category !== 'Loan Repayment') totalCollected += amt;
+      } else {
+        expense += amt;
+      }
     }
-    return { income, expense, balance: income - expense };
-  }, [entries]);
+    const totalLoansOut = loans
+      .filter((l) => l.status === 'disbursed' || l.status === 'completed')
+      .reduce((s, l) => s + Number(l.amount || 0), 0);
+    const totalRepaid = loans
+      .filter((l) => l.status === 'disbursed' || l.status === 'completed')
+      .reduce((s, l) => s + Number(l.paidAmount || 0), 0);
+    return { income, totalCollected, expense, totalLoansOut, totalRepaid, balance: income - expense };
+  }, [entries, loans]);
 
   const chartData = useMemo(() => {
     const map: Record<string, number> = {};
@@ -172,23 +198,34 @@ export function LedgerPage({ navigate }: { navigate: (r: AppRoute) => void }) {
         <h1 className="text-base font-bold text-slate-900 dark:text-slate-100 truncate">
           {t('fundLedgerTitle')}
         </h1>
-        {isAdmin ? (
-          <button
-            onClick={() => setShowAdd(true)}
-            className="min-h-[38px] px-3 rounded-xl bg-emerald-800 text-white text-xs font-semibold flex items-center gap-1"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            {t('addEntry')}
-          </button>
-        ) : (
-          <div className="w-10" />
-        )}
+        <div className="flex items-center gap-1.5 shrink-0">
+          {isFinanceOfficer && (
+            <button
+              onClick={() => setShowManualDeposit(true)}
+              className="min-h-[38px] px-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-emerald-950 text-xs font-bold flex items-center gap-1"
+            >
+              <Banknote className="w-3.5 h-3.5" />
+              {lang === 'bn' ? 'জমা' : 'Deposit'}
+            </button>
+          )}
+          {isAdmin && (
+            <button
+              onClick={() => setShowAdd(true)}
+              className="min-h-[38px] px-3 rounded-xl bg-emerald-800 text-white text-xs font-semibold flex items-center gap-1"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              {t('addEntry')}
+            </button>
+          )}
+        </div>
       </div>
 
-      {/* Balance Hero */}
+      {/* Balance Hero (4 Public KPIs) */}
       <div className="rounded-3xl bg-emerald-royal-gradient text-white p-5 space-y-4">
         <div>
-          <div className="text-xs text-emerald-100/80">{t('currentBalance')}</div>
+          <div className="text-xs text-emerald-100/80">
+            {lang === 'bn' ? 'বর্তমান নিট ব্যালেন্স' : 'Available Net Balance'}
+          </div>
           <div className="text-2xl font-bold tabular-nums mt-0.5">
             {formatCurrency(totals.balance, currency, lang)}
           </div>
@@ -197,15 +234,33 @@ export function LedgerPage({ navigate }: { navigate: (r: AppRoute) => void }) {
           <div>
             <div className="text-[11px] text-emerald-100/80 flex items-center gap-1">
               <ArrowDownLeft className="w-3.5 h-3.5 text-amber-300" />
-              {t('totalCollected')}
+              {lang === 'bn' ? 'মোট জমা ফান্ড' : 'Total Collected'}
             </div>
             <div className="text-base font-bold tabular-nums">
-              {formatCurrency(totals.income, currency, lang)}
+              {formatCurrency(totals.totalCollected, currency, lang)}
             </div>
           </div>
           <div>
             <div className="text-[11px] text-emerald-100/80 flex items-center gap-1">
               <ArrowUpRight className="w-3.5 h-3.5 text-rose-300" />
+              {lang === 'bn' ? 'মোট ধার দেওয়া' : 'Total Loans Out'}
+            </div>
+            <div className="text-base font-bold tabular-nums">
+              {formatCurrency(totals.totalLoansOut, currency, lang)}
+            </div>
+          </div>
+          <div>
+            <div className="text-[11px] text-emerald-100/80 flex items-center gap-1">
+              <ArrowDownLeft className="w-3.5 h-3.5 text-sky-300" />
+              {lang === 'bn' ? 'মোট পরিশোধিত' : 'Total Repaid'}
+            </div>
+            <div className="text-base font-bold tabular-nums">
+              {formatCurrency(totals.totalRepaid, currency, lang)}
+            </div>
+          </div>
+          <div>
+            <div className="text-[11px] text-emerald-100/80 flex items-center gap-1">
+              <ArrowUpRight className="w-3.5 h-3.5 text-orange-300" />
               {t('totalSpent')}
             </div>
             <div className="text-base font-bold tabular-nums">
@@ -258,36 +313,53 @@ export function LedgerPage({ navigate }: { navigate: (r: AppRoute) => void }) {
         <EmptyState icon={Wallet} title={t('noLedgerEntries')} />
       ) : (
         <div className="space-y-2.5">
-          {filtered.map((entry) => (
-            <div
-              key={entry.id}
-              className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-4 flex items-center justify-between gap-3"
-            >
-              <div className="min-w-0 space-y-0.5">
-                <div className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
-                  {lang === 'bn' ? entry.titleBn || entry.title : entry.title}
-                </div>
-                <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                  {lang === 'bn' ? LEDGER_CATEGORIES_BN[entry.category] || entry.category : entry.category} · {entry.date}
-                </div>
-                {entry.responsiblePerson && (
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                    {entry.responsiblePerson}
-                  </div>
-                )}
-              </div>
+          {filtered.map((entry) => {
+            // Strict deposit privacy: mask any individual deposit metadata for non-admins (including legacy entries)
+            const isPrivateDep =
+              entry.isPrivateDeposit === true ||
+              entry.category === 'Deposit' ||
+              entry.category === 'Installments';
+            const maskDetails = isPrivateDep && !isAdmin;
+            const displayTitle = maskDetails
+              ? lang === 'bn'
+                ? 'সদস্য জমা'
+                : 'Member Deposit'
+              : lang === 'bn'
+                ? entry.titleBn || entry.title
+                : entry.title;
+            const displayPerson = maskDetails ? '' : entry.responsiblePerson || '';
+
+            return (
               <div
-                className={`text-sm font-bold tabular-nums shrink-0 ${
-                  entry.type === 'income'
-                    ? 'text-emerald-700 dark:text-emerald-400'
-                    : 'text-rose-600 dark:text-rose-400'
-                }`}
+                key={entry.id}
+                className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-4 flex items-center justify-between gap-3"
               >
-                {entry.type === 'income' ? '+' : '-'}
-                {formatCurrency(entry.amount, currency, lang)}
+                <div className="min-w-0 space-y-0.5">
+                  <div className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
+                    {displayTitle}
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                    {lang === 'bn' ? LEDGER_CATEGORIES_BN[entry.category] || entry.category : entry.category} · {entry.date}
+                  </div>
+                  {displayPerson && (
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                      {displayPerson}
+                    </div>
+                  )}
+                </div>
+                <div
+                  className={`text-sm font-bold tabular-nums shrink-0 ${
+                    entry.type === 'income'
+                      ? 'text-emerald-700 dark:text-emerald-400'
+                      : 'text-rose-600 dark:text-rose-400'
+                  }`}
+                >
+                  {entry.type === 'income' ? '+' : '-'}
+                  {formatCurrency(entry.amount, currency, lang)}
+                </div>
               </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
 
@@ -339,6 +411,10 @@ export function LedgerPage({ navigate }: { navigate: (r: AppRoute) => void }) {
           </form>
         </div>
       )}
+      <ManualDepositSheet
+        isOpen={showManualDeposit}
+        onClose={() => setShowManualDeposit(false)}
+      />
     </div>
   );
 }

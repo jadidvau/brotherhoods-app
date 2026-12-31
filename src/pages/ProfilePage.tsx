@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
+  Banknote,
   BellRing,
   Calendar,
   ChevronRight,
@@ -33,6 +34,7 @@ import { Avatar } from '../components/Avatar';
 import { DigitalIdCard } from '../components/DigitalIdCard';
 import { EConsentProofModal } from '../components/EConsent';
 import { EmptyState } from '../components/EmptyState';
+import { ManualDepositSheet } from '../components/ManualDepositSheet';
 import { MonthlyStatementCard } from '../components/MonthlyStatementCard';
 import { PWAInstallButton } from '../components/PWAInstallButton';
 import { WhatsAppHelpButton } from '../components/WhatsAppHelpButton';
@@ -72,13 +74,14 @@ export function ProfilePage({
   onUpdateCheckResult?: (res: UpdateCheckResult) => void;
   pendingLoansCount?: number;
 }) {
-  const { firebaseUser, profile, isAdmin, orgSettings, refreshProfile, savePreferences, logout } = useAuth();
+  const { firebaseUser, profile, isAdmin, isManager, isFinanceOfficer, orgSettings, refreshProfile, savePreferences, logout } = useAuth();
   const { lang, toggleLang, t } = useLanguage();
   const { theme, toggleTheme } = useTheme();
   const { showToast } = useToast();
 
   const [editing, setEditing] = useState(false);
   const [showConsent, setShowConsent] = useState(false);
+  const [showManualDeposit, setShowManualDeposit] = useState(false);
   const [fullName, setFullName] = useState(profile?.fullName || '');
   const [mobile, setMobile] = useState(profile?.mobile || '');
   const [bloodGroup, setBloodGroup] = useState<BloodGroup>(profile?.bloodGroup || 'O+');
@@ -330,18 +333,34 @@ export function ProfilePage({
 
       {/* Menu */}
       <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800 overflow-hidden">
-        {isAdmin && (
-          <button onClick={() => navigate('admin')} className="w-full min-h-[52px] px-4 flex items-center justify-between text-sm font-semibold text-amber-700 dark:text-amber-300">
-            <span className="flex items-center gap-3"><Shield className="w-4 h-4" />{t('adminPanel')}</span>
-            <span className="flex items-center gap-2">
-              {pendingLoansCount > 0 && (
-                <span className="min-w-[20px] h-5 px-1.5 rounded-full bg-rose-600 text-white text-[10px] font-bold flex items-center justify-center">
-                  {pendingLoansCount}
-                </span>
-              )}
+        {isFinanceOfficer && (
+          <>
+            <button onClick={() => navigate('admin')} className="w-full min-h-[52px] px-4 flex items-center justify-between text-sm font-semibold text-amber-700 dark:text-amber-300">
+              <span className="flex items-center gap-3">
+                <Shield className="w-4 h-4" />
+                {isAdmin
+                  ? t('adminPanel')
+                  : lang === 'bn'
+                    ? 'ম্যানেজার টুলস'
+                    : 'Manager Tools'}
+              </span>
+              <span className="flex items-center gap-2">
+                {pendingLoansCount > 0 && (
+                  <span className="min-w-[20px] h-5 px-1.5 rounded-full bg-rose-600 text-white text-[10px] font-bold flex items-center justify-center">
+                    {pendingLoansCount}
+                  </span>
+                )}
+                <ChevronRight className="w-4 h-4" />
+              </span>
+            </button>
+            <button onClick={() => setShowManualDeposit(true)} className="w-full min-h-[52px] px-4 flex items-center justify-between text-sm font-semibold text-emerald-800 dark:text-emerald-300">
+              <span className="flex items-center gap-3">
+                <Banknote className="w-4 h-4" />
+                {lang === 'bn' ? 'ক্যাশ / জমা এন্ট্রি' : 'Add Deposit / Manual Entry'}
+              </span>
               <ChevronRight className="w-4 h-4" />
-            </span>
-          </button>
+            </button>
+          </>
         )}
         <button onClick={() => navigate('installments')} className="w-full min-h-[52px] px-4 flex items-center justify-between text-sm text-slate-800 dark:text-slate-200">
           <span className="flex items-center gap-3"><Wallet className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />{t('installmentTracker')}</span>
@@ -594,8 +613,12 @@ export function ProfilePage({
                 <span className="px-2 py-0.5 rounded-md bg-white/80 dark:bg-slate-900 text-slate-700 dark:text-slate-200 border border-amber-200/60 dark:border-amber-800/40 font-mono-data">
                   ID: {profile.memberId || '—'}
                 </span>
-                <span className="px-2 py-0.5 rounded-md bg-white/80 dark:bg-slate-900 text-slate-700 dark:text-slate-200 border border-amber-200/60 dark:border-amber-800/40">
-                  {profile.role}
+                <span className={`px-2 py-0.5 rounded-md border ${
+                  isManager && !isAdmin
+                    ? 'bg-amber-100 dark:bg-amber-900/50 text-amber-900 dark:text-amber-200 border-amber-400/70'
+                    : 'bg-white/80 dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-amber-200/60 dark:border-amber-800/40'
+                }`}>
+                  {profile.role === 'manager' ? (lang === 'bn' ? 'Manager (ম্যানেজার)' : 'Manager') : profile.role}
                 </span>
                 {profile.designation && (
                   <span className="px-2 py-0.5 rounded-md bg-white/80 dark:bg-slate-900 text-slate-700 dark:text-slate-200 border border-amber-200/60 dark:border-amber-800/40">
@@ -720,6 +743,10 @@ export function ProfilePage({
         fallbackPhone={profile.mobile}
         title={t('myEConsentTitle')}
         onClose={() => setShowConsent(false)}
+      />
+      <ManualDepositSheet
+        isOpen={showManualDeposit}
+        onClose={() => setShowManualDeposit(false)}
       />
       </div>
     </div>

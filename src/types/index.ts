@@ -3,7 +3,7 @@ export type ThemeMode = 'light' | 'dark';
 
 export type BloodGroup = 'A+' | 'A-' | 'B+' | 'B-' | 'O+' | 'O-' | 'AB+' | 'AB-';
 export type MemberStatus = 'pending' | 'active' | 'inactive' | 'rejected';
-export type UserRole = 'applicant' | 'member' | 'committee' | 'admin' | 'super_admin';
+export type UserRole = 'applicant' | 'member' | 'committee' | 'manager' | 'admin' | 'super_admin';
 export type PaymentMethodId = 'bkash' | 'nagad' | 'rocket' | 'bank' | 'cash';
 
 export interface UserLocation {
@@ -176,6 +176,12 @@ export interface InstallmentRecord {
   status: 'paid' | 'pending';
   paymentId?: string;
   receiptNumber?: string;
+  method?: PaymentMethodId;
+  date?: string;
+  note?: string | null;
+  recordedBy?: string | null;
+  recordedByRole?: string | null;
+  isManualEntry?: boolean;
   updatedAt?: unknown;
 }
 
@@ -203,6 +209,10 @@ export interface PaymentSubmission {
   receiptNumber?: string | null;
   reviewedBy?: string | null;
   reviewedAt?: unknown;
+  date?: string;
+  recordedBy?: string | null;
+  recordedByRole?: string | null;
+  isManualEntry?: boolean;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -223,6 +233,8 @@ export interface ReceiptRecord {
   totalPaid: number;
   method: PaymentMethodId;
   trxId?: string;
+  date?: string;
+  note?: string | null;
   issuedAt?: unknown;
   issuedBy?: string;
 }
@@ -239,6 +251,9 @@ export interface LedgerEntry {
   notes?: string;
   voucherUrl?: string | null;
   linkedReceiptNumber?: string | null;
+  billingMonth?: string | null;
+  method?: PaymentMethodId | null;
+  isPrivateDeposit?: boolean;
   createdBy?: string;
   createdAt?: unknown;
   updatedAt?: unknown;
@@ -416,6 +431,9 @@ export interface ChatMessage {
   mentions?: string[];
   edited?: boolean;
   deleted?: boolean;
+  deliveredTo?: string[];
+  seenBy?: string[];
+  seenAt?: Record<string, number>;
   seenByCount?: number;
   createdAt?: unknown;
   updatedAt?: unknown;
@@ -456,7 +474,7 @@ export type LoanStatus =
   | 'completed'
   | 'rejected';
 
-export type LoanPayoutMethod = 'bkash' | 'nagad' | 'rocket' | 'cash';
+export type LoanPayoutMethod = 'bkash' | 'nagad' | 'rocket' | 'cash' | 'bank';
 
 export interface LoanRequest {
   id?: string;
@@ -464,6 +482,7 @@ export interface LoanRequest {
   memberId?: string | null;
   memberName: string;
   amount: number;
+  interestRate?: number; // Always 0 (interest-free)
   reason: string;
   payoutMethod: LoanPayoutMethod;
   accountNumber: string;
@@ -471,6 +490,8 @@ export interface LoanRequest {
   status: LoanStatus;
   assignedManagerUid?: string | null;
   assignedManagerName?: string | null;
+  approvedByUid?: string | null;
+  approvedByName?: string | null;
   disbursementTrxId?: string | null;
   disbursementNote?: string | null;
   disbursedAt?: unknown;
@@ -498,9 +519,11 @@ export interface LoanInstallment {
   repaymentTrxId?: string | null;
   repaymentSenderNumber?: string | null;
   repaymentNote?: string | null;
+  repaymentDate?: string | null;
   repaymentSubmittedAt?: unknown;
   paidAt?: unknown;
   verifiedBy?: string | null;
+  verifiedByName?: string | null;
   createdAt?: unknown;
   updatedAt?: unknown;
 }

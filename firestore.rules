@@ -48,6 +48,18 @@ service cloud.firestore {
       );
     }
 
+    function isManager() {
+      return isSignedIn() && (
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'manager' &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status == 'active'
+      );
+    }
+
+    function isFinanceOfficer() {
+      return isAdmin() || isManager();
+    }
+
     function isActiveMember() {
       return isSignedIn() && (
         isAdmin() ||
@@ -140,7 +152,7 @@ service cloud.firestore {
         && isStr(data.mobile, 32)
         && data.bloodGroup in ['A+', 'A-', 'B+', 'B-', 'O+', 'O-', 'AB+', 'AB-']
         && data.status in ['pending', 'active', 'inactive', 'rejected']
-        && data.role in ['applicant', 'member', 'committee', 'admin', 'super_admin']
+        && data.role in ['applicant', 'member', 'committee', 'manager', 'admin', 'super_admin']
         && isOptStr(data, 'fatherName', 120)
         && isOptStr(data, 'email', 200)
         && isOptStr(data, 'presentAddress', 400)
@@ -191,7 +203,11 @@ service cloud.firestore {
         && isOptStr(data, 'memberName', 120)
         && isOptStr(data, 'memberId', 40)
         && isOptStr(data, 'memberUid', 128)
-        && isOptStr(data, 'billingMonth', 16);
+        && isOptStr(data, 'billingMonth', 16)
+        && isOptStr(data, 'date', 30)
+        && isOptStr(data, 'recordedBy', 128)
+        && isOptStr(data, 'recordedByRole', 32)
+        && (!('isManualEntry' in data) || data.isManualEntry is bool);
     }
 
     function isValidInstallmentSchedule(data) {
@@ -223,7 +239,13 @@ service cloud.firestore {
         && isOptStr(data, 'memberUid', 128)
         && isOptStr(data, 'billingMonth', 16)
         && isOptStr(data, 'paymentId', 128)
-        && isOptStr(data, 'receiptNumber', 40);
+        && isOptStr(data, 'receiptNumber', 40)
+        && (!('method' in data) || data.method == null || data.method in ['bkash', 'nagad', 'rocket', 'bank', 'cash'])
+        && isOptStr(data, 'date', 30)
+        && isOptStr(data, 'note', 500)
+        && isOptStr(data, 'recordedBy', 128)
+        && isOptStr(data, 'recordedByRole', 32)
+        && (!('isManualEntry' in data) || data.isManualEntry is bool);
     }
 
     function isValidLedgerEntry(data) {
@@ -237,7 +259,10 @@ service cloud.firestore {
         && isOptStr(data, 'responsiblePerson', 120)
         && isOptStr(data, 'notes', 1000)
         && isOptStr(data, 'voucherUrl', 600)
-        && isOptStr(data, 'linkedReceiptNumber', 40);
+        && isOptStr(data, 'linkedReceiptNumber', 40)
+        && isOptStr(data, 'billingMonth', 16)
+        && (!('method' in data) || data.method == null || data.method in ['bkash', 'nagad', 'rocket', 'bank', 'cash'])
+        && (!('isPrivateDeposit' in data) || data.isPrivateDeposit is bool);
     }
 
     function isValidNotice(data) {
@@ -326,7 +351,10 @@ service cloud.firestore {
         && isOptStr(data, 'senderName', 120)
         && isOptStr(data, 'senderDesignation', 100)
         && isOptStr(data, 'senderPhotoUrl', 600)
-        && (!('mentions' in data) || (data.mentions is list && data.mentions.size() <= 100));
+        && (!('mentions' in data) || (data.mentions is list && data.mentions.size() <= 100))
+        && (!('deliveredTo' in data) || (data.deliveredTo is list && data.deliveredTo.size() <= 200 && (data.deliveredTo.size() == 0 || data.deliveredTo[0] is string)))
+        && (!('seenBy' in data) || (data.seenBy is list && data.seenBy.size() <= 200 && (data.seenBy.size() == 0 || data.seenBy[0] is string)))
+        && (!('seenAt' in data) || (data.seenAt is map && data.seenAt.size() <= 200));
     }
 
     function isValidNotification(data) {
@@ -349,14 +377,17 @@ service cloud.firestore {
         && isStr(data.memberUid, 128)
         && isStr(data.memberName, 120) && data.memberName.size() > 0
         && data.amount is number && data.amount >= 100 && data.amount <= 500000
+        && (!('interestRate' in data) || data.interestRate == 0)
         && isStr(data.reason, 800) && data.reason.size() > 0
-        && data.payoutMethod in ['bkash', 'nagad', 'rocket', 'cash']
+        && data.payoutMethod in ['bkash', 'nagad', 'rocket', 'cash', 'bank']
         && isStr(data.accountNumber, 80)
         && data.durationMonths in [1, 3, 6]
         && data.status in ['pending', 'approved_awaiting_disbursement', 'disbursed', 'completed', 'rejected']
         && isOptStr(data, 'memberId', 40)
         && isOptStr(data, 'assignedManagerUid', 128)
         && isOptStr(data, 'assignedManagerName', 120)
+        && isOptStr(data, 'approvedByUid', 128)
+        && isOptStr(data, 'approvedByName', 120)
         && isOptStr(data, 'disbursementTrxId', 120)
         && isOptStr(data, 'disbursementNote', 500)
         && isOptStr(data, 'rejectionReason', 500)
@@ -380,11 +411,13 @@ service cloud.firestore {
         && data.amount is number && data.amount >= 0
         && data.status in ['unpaid', 'pending_verification', 'paid']
         && isOptStr(data, 'memberId', 40)
-        && (!('repaymentMethod' in data) || data.repaymentMethod == null || data.repaymentMethod in ['bkash', 'nagad', 'rocket', 'cash'])
+        && (!('repaymentMethod' in data) || data.repaymentMethod == null || data.repaymentMethod in ['bkash', 'nagad', 'rocket', 'cash', 'bank'])
         && isOptStr(data, 'repaymentTrxId', 120)
         && isOptStr(data, 'repaymentSenderNumber', 40)
         && isOptStr(data, 'repaymentNote', 500)
-        && isOptStr(data, 'verifiedBy', 128);
+        && isOptStr(data, 'repaymentDate', 30)
+        && isOptStr(data, 'verifiedBy', 128)
+        && isOptStr(data, 'verifiedByName', 120);
     }
 
     // ------------------------------------------------------------------
@@ -423,9 +456,13 @@ service cloud.firestore {
     }
 
     match /settings/counters {
-      allow get: if isAdmin();
+      allow get: if isFinanceOfficer();
       allow list: if false;
-      allow create, update: if isAdmin();
+      allow create: if isAdmin();
+      allow update: if isAdmin() || (
+        isManager() &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['receiptSeq', 'updatedAt'])
+      );
       allow delete: if false;
     }
 
@@ -537,7 +574,14 @@ service cloud.firestore {
       allow get: if isValidId(installmentKey) && (isAdmin() || (isSignedIn() && resource.data.uid == request.auth.uid));
       allow list: if isAdmin() || (isSignedIn() && resource.data.uid == request.auth.uid);
       allow create: if isValidId(installmentKey) && isSignedIn() && isValidInstallment(incoming()) && (
-        isAdmin() || (incoming().uid == request.auth.uid && incoming().status == 'pending')
+        isAdmin() ||
+        (
+          isManager() &&
+          incoming().status == 'paid' &&
+          incoming().isManualEntry == true &&
+          incoming().recordedBy == request.auth.uid
+        ) ||
+        (incoming().uid == request.auth.uid && incoming().status == 'pending')
       );
       allow update: if isValidId(installmentKey) && isSignedIn() && isValidInstallment(incoming()) && isAdmin();
       allow delete: if isValidId(installmentKey) && isAdmin();
@@ -547,7 +591,14 @@ service cloud.firestore {
       allow get: if isValidId(paymentId) && (isAdmin() || (isSignedIn() && resource.data.uid == request.auth.uid));
       allow list: if isAdmin() || (isSignedIn() && resource.data.uid == request.auth.uid);
       allow create: if isValidId(paymentId) && isSignedIn() && isValidPayment(incoming()) && (
-        isAdmin() || (incoming().uid == request.auth.uid && incoming().status == 'pending')
+        isAdmin() ||
+        (
+          isManager() &&
+          incoming().status == 'approved' &&
+          incoming().isManualEntry == true &&
+          incoming().recordedBy == request.auth.uid
+        ) ||
+        (incoming().uid == request.auth.uid && incoming().status == 'pending')
       );
       allow update: if isValidId(paymentId) && isSignedIn() && isValidPayment(incoming()) && isAdmin();
       allow delete: if isValidId(paymentId) && isAdmin();
@@ -556,21 +607,23 @@ service cloud.firestore {
     match /receipts/{receiptId} {
       allow get: if isValidId(receiptId) && (isAdmin() || (isSignedIn() && resource.data.uid == request.auth.uid));
       allow list: if isAdmin() || (isSignedIn() && resource.data.uid == request.auth.uid);
-      allow create, update, delete: if isValidId(receiptId) && isAdmin();
+      allow create: if isValidId(receiptId) && isFinanceOfficer();
+      allow update, delete: if isValidId(receiptId) && isAdmin();
     }
 
     // ------------------------------------------------------------------
-    // Transparent Fund Ledger
+    // Transparent Fund Ledger (Org totals public; member deposit titles anonymized in app)
     // ------------------------------------------------------------------
     match /ledger_entries/{entryId} {
       allow get: if isValidId(entryId) && (
-        isAdmin() ||
-        (isActiveMember() && get(/databases/$(database)/documents/settings/organization).data.ledgerVisibleToMembers == true)
+        isFinanceOfficer() ||
+        (isActiveMember() && get(/databases/$(database)/documents/settings/organization).data.ledgerVisibleToMembers != false)
       );
-      allow list: if isAdmin() || (
-        isActiveMember() && get(/databases/$(database)/documents/settings/organization).data.ledgerVisibleToMembers == true
+      allow list: if isFinanceOfficer() || (
+        isActiveMember() && get(/databases/$(database)/documents/settings/organization).data.ledgerVisibleToMembers != false
       );
-      allow create, update: if isValidId(entryId) && isAdmin() && isValidLedgerEntry(incoming());
+      allow create: if isValidId(entryId) && isFinanceOfficer() && isValidLedgerEntry(incoming());
+      allow update: if isValidId(entryId) && isAdmin() && isValidLedgerEntry(incoming());
       allow delete: if isValidId(entryId) && isAdmin();
     }
 
@@ -710,7 +763,9 @@ service cloud.firestore {
           ) ||
           (
             isGroupMember(groupId) &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['reactions', 'seenByCount', 'updatedAt'])
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'reactions', 'seenByCount', 'deliveredTo', 'seenBy', 'seenAt', 'updatedAt'
+            ])
           )
         );
         allow delete: if isValidId(messageId) && isAdmin();
@@ -741,7 +796,7 @@ service cloud.firestore {
       allow list: if isAdmin() ||
         (isActiveMember() && resource.data.targetUid == 'all') ||
         (isSignedIn() && resource.data.targetUid == request.auth.uid);
-      allow create: if isValidId(notifId) && isAdmin() && isValidNotification(incoming());
+      allow create: if isValidId(notifId) && isFinanceOfficer() && isValidNotification(incoming());
       allow update: if isValidId(notifId) && isSignedIn() && isValidNotification(incoming()) && (
         isAdmin() ||
         (
@@ -759,30 +814,32 @@ service cloud.firestore {
     }
 
     // ------------------------------------------------------------------
-    // Member Loans & Auto-Installments (Strictly Private: Owner or Admin)
+    // Public Interest-Free Loans (0% Interest) & Auto-Installments
+    // Readable by all verified members; managed by Admin / Manager
     // ------------------------------------------------------------------
     match /loan_requests/{loanId} {
-      allow get: if isValidId(loanId) && (isAdmin() || (isSignedIn() && resource.data.memberUid == request.auth.uid));
-      allow list: if isAdmin() || (isSignedIn() && resource.data.memberUid == request.auth.uid);
+      allow get: if isValidId(loanId) && isActiveMember();
+      allow list: if isActiveMember();
       allow create: if isValidId(loanId) && isActiveMember() && isValidLoanRequest(incoming()) && (
         isAdmin() ||
         (
           incoming().memberUid == request.auth.uid &&
           incoming().status == 'pending' &&
           (!('paidAmount' in incoming()) || incoming().paidAmount == 0) &&
-          (!('paidInstallments' in incoming()) || incoming().paidInstallments == 0)
+          (!('paidInstallments' in incoming()) || incoming().paidInstallments == 0) &&
+          (!('interestRate' in incoming()) || incoming().interestRate == 0)
         )
       );
-      allow update: if isValidId(loanId) && isAdmin() && isValidLoanRequest(incoming());
+      allow update: if isValidId(loanId) && isFinanceOfficer() && isValidLoanRequest(incoming());
       allow delete: if isValidId(loanId) && isAdmin();
     }
 
     match /loan_installments/{instId} {
-      allow get: if isValidId(instId) && (isAdmin() || (isSignedIn() && resource.data.memberUid == request.auth.uid));
-      allow list: if isAdmin() || (isSignedIn() && resource.data.memberUid == request.auth.uid);
-      allow create: if isValidId(instId) && isAdmin() && isValidLoanInstallment(incoming());
+      allow get: if isValidId(instId) && isActiveMember();
+      allow list: if isActiveMember();
+      allow create: if isValidId(instId) && isFinanceOfficer() && isValidLoanInstallment(incoming());
       allow update: if isValidId(instId) && isValidLoanInstallment(incoming()) && (
-        isAdmin() ||
+        isFinanceOfficer() ||
         (
           isActiveMember() &&
           existing().memberUid == request.auth.uid &&

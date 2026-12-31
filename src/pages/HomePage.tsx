@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
+  Banknote,
   Bell,
   Calendar,
   ChevronRight,
@@ -38,16 +39,20 @@ import { PWAInstallButton } from '../components/PWAInstallButton';
 import { WhatsAppHelpButton } from '../components/WhatsAppHelpButton';
 import { CardSkeleton } from '../components/Skeletons';
 import { NoticeDetailModal, getNoticeCategoryBadge } from '../components/NoticeDetailModal';
+import { ManualDepositSheet } from '../components/ManualDepositSheet';
 import type {
   AppRoute,
   EventItem,
   InstallmentRecord,
   InstallmentSchedule,
+  LedgerEntry,
+  LoanRequest,
   MemberInstallmentOverride,
   NoticeItem,
 } from '../types';
 import { formatCurrency, formatDate, toLocalDigits } from '../utils/format';
 import { computeMemberInstallmentSummary } from '../utils/installmentUtils';
+import { getLoanStatusMeta } from '../utils/loanUtils';
 import { getNoticeBody, getNoticeTitle } from '../utils/noticeUtils';
 
 export function HomePage({ navigate }: { navigate: (r: AppRoute) => void }) {
@@ -55,6 +60,8 @@ export function HomePage({ navigate }: { navigate: (r: AppRoute) => void }) {
     firebaseUser,
     profile,
     isAdmin,
+    isManager,
+    isFinanceOfficer,
     isActiveMember,
     bootstrapInitialized,
     orgSettings,
@@ -68,6 +75,11 @@ export function HomePage({ navigate }: { navigate: (r: AppRoute) => void }) {
   const [events, setEvents] = useState<EventItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [selectedNotice, setSelectedNotice] = useState<NoticeItem | null>(null);
+  const [showManualDeposit, setShowManualDeposit] = useState(false);
+
+  // Public Organization Fund Overview & 0% Interest Loans Transparency
+  const [ledgerEntries, setLedgerEntries] = useState<LedgerEntry[]>([]);
+  const [publicLoans, setPublicLoans] = useState<LoanRequest[]>([]);
 
   // Member real-time due card state (strictly from published schedule + override + paid records)
   const currentYear = new Date().getFullYear();
@@ -139,10 +151,30 @@ export function HomePage({ navigate }: { navigate: (r: AppRoute) => void }) {
       (s) => setInstRecords(s.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<InstallmentRecord, 'id'>) }))),
       () => setInstRecords([])
     );
+    const unsubLedger = onSnapshot(
+      query(collection(firestore, 'ledger_entries'), limit(400)),
+      (s) => setLedgerEntries(s.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<LedgerEntry, 'id'>) }))),
+      () => setLedgerEntries([])
+    );
+    const unsubLoans = onSnapshot(
+      query(collection(firestore, 'loan_requests'), limit(200)),
+      (s) => {
+        const list = s.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<LoanRequest, 'id'>) }));
+        list.sort((a, b) => {
+          const ta = (a.createdAt as { toMillis?: () => number } | undefined)?.toMillis?.() ?? 0;
+          const tb = (b.createdAt as { toMillis?: () => number } | undefined)?.toMillis?.() ?? 0;
+          return tb - ta;
+        });
+        setPublicLoans(list);
+      },
+      () => setPublicLoans([])
+    );
     return () => {
       unsubSched();
       unsubOver();
       unsubInst();
+      unsubLedger();
+      unsubLoans();
     };
   }, [firebaseUser?.uid, isActiveMember, currentYear]);
 
@@ -150,6 +182,39 @@ export function HomePage({ navigate }: { navigate: (r: AppRoute) => void }) {
     () => computeMemberInstallmentSummary({ schedule, override, records: instRecords }),
     [schedule, override, instRecords]
   );
+
+  const orgFundSummary = useMemo(() => {
+    let totalCollected = 0;
+    let totalIncome = 0;
+    let totalExpense = 0;
+    for (const e of ledgerEntries) {
+      const amt = Number(e.amount || 0);
+      if (e.type === 'income') {
+        totalIncome += amt;
+        if (e.category !== 'Loan Repayment') totalCollected += amt;
+      } else {
+        totalExpense += amt;
+      }
+    }
+    const activeLoans = publicLoans.filter((l) => l.status === 'disbursed');
+    const clearedLoans = publicLoans.filter((l) => l.status === 'completed');
+    const totalLoanDisbursed = publicLoans
+      .filter((l) => l.status === 'disbursed' || l.status === 'completed')
+      .reduce((s, l) => s + Number(l.amount || 0), 0);
+    const totalLoanRepaid = publicLoans
+      .filter((l) => l.status === 'disbursed' || l.status === 'completed')
+      .reduce((s, l) => s + Number(l.paidAmount || 0), 0);
+    const totalActiveDue = activeLoans.reduce((s, l) => s + Number(l.remainingBalance || 0), 0);
+    return {
+      totalCollected,
+      totalLoanDisbursed,
+      totalLoanRepaid,
+      totalActiveDue,
+      availableBalance: totalIncome - totalExpense,
+      activeCount: activeLoans.length,
+      clearedCount: clearedLoans.length,
+    };
+  }, [ledgerEntries, publicLoans]);
 
   const currency = orgSettings?.currency || '৳';
   const orgName =
@@ -260,14 +325,29 @@ export function HomePage({ navigate }: { navigate: (r: AppRoute) => void }) {
             </div>
           )}
 
-          {firebaseUser && isAdmin && (
-            <button
-              onClick={() => navigate('admin')}
-              className="w-full min-h-[42px] rounded-xl bg-amber-400 hover:bg-amber-300 text-emerald-950 text-xs font-bold flex items-center justify-center gap-2 transition-colors"
-            >
-              <Shield className="w-4 h-4" />
-              {t('adminPanel')}
-            </button>
+          {firebaseUser && isFinanceOfficer && (
+            <div className={`grid gap-2 ${isAdmin || isManager ? 'grid-cols-2' : 'grid-cols-1'}`}>
+              <button
+                onClick={() => navigate('admin')}
+                className="min-h-[42px] rounded-xl bg-amber-400 hover:bg-amber-300 text-emerald-950 text-xs font-bold flex items-center justify-center gap-1.5 transition-colors px-2"
+              >
+                <Shield className="w-4 h-4 shrink-0" />
+                <span className="truncate">
+                  {isAdmin
+                    ? t('adminPanel')
+                    : lang === 'bn'
+                      ? 'ম্যানেজার টুলস'
+                      : 'Manager Tools'}
+                </span>
+              </button>
+              <button
+                onClick={() => setShowManualDeposit(true)}
+                className="min-h-[42px] rounded-xl bg-white/18 hover:bg-white/28 border border-amber-300/40 text-white text-xs font-bold flex items-center justify-center gap-1.5 transition-colors px-2"
+              >
+                <Banknote className="w-4 h-4 text-amber-300 shrink-0" />
+                <span className="truncate">{lang === 'bn' ? 'জমা এন্ট্রি' : 'Add Deposit'}</span>
+              </button>
+            </div>
           )}
         </div>
       </div>
@@ -333,6 +413,127 @@ export function HomePage({ navigate }: { navigate: (r: AppRoute) => void }) {
               <ChevronRight className="w-4 h-4" />
             </span>
           </button>
+        )}
+
+        {/* Public Organization Fund Overview (Real-Time Auto Totals, Strict Individual Deposit Privacy) */}
+        {firebaseUser && isActiveMember && (
+          <section className="rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-4 space-y-3 shadow-xs">
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <h2 className="text-xs font-extrabold text-slate-900 dark:text-slate-100 uppercase tracking-wide flex items-center gap-1.5">
+                  <Wallet className="w-3.5 h-3.5 text-emerald-700 dark:text-amber-400" />
+                  {lang === 'bn' ? 'সংগঠনের মোট তহবিল' : 'Organization Fund Overview'}
+                </h2>
+                <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">
+                  {lang === 'bn'
+                    ? 'সবার জন্য উন্মুক্ত মোট হিসাব · ব্যক্তিগত জমা গোপন'
+                    : 'Live org totals · Individual deposits stay private'}
+                </p>
+              </div>
+              <button
+                onClick={() => navigate('ledger')}
+                className="text-[11px] font-semibold text-emerald-800 dark:text-emerald-400 inline-flex items-center gap-0.5 shrink-0"
+              >
+                {t('ledger')}
+                <ChevronRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+            <div className="grid grid-cols-2 gap-2.5">
+              <div className="rounded-2xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200/70 dark:border-emerald-800/60 p-3">
+                <div className="text-[10px] font-semibold text-emerald-800 dark:text-emerald-300">
+                  {lang === 'bn' ? 'মোট জমা ফান্ড' : 'Total Collected'}
+                </div>
+                <div className="text-base font-extrabold text-emerald-950 dark:text-emerald-100 tabular-nums mt-0.5">
+                  {formatCurrency(orgFundSummary.totalCollected, currency, lang)}
+                </div>
+              </div>
+              <div className="rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200/70 dark:border-amber-800/60 p-3">
+                <div className="text-[10px] font-semibold text-amber-800 dark:text-amber-300">
+                  {lang === 'bn' ? 'বর্তমান ব্যালেন্স' : 'Net Balance'}
+                </div>
+                <div className="text-base font-extrabold text-amber-950 dark:text-amber-200 tabular-nums mt-0.5">
+                  {formatCurrency(orgFundSummary.availableBalance, currency, lang)}
+                </div>
+              </div>
+              <div className="rounded-2xl bg-rose-50/80 dark:bg-rose-950/40 border border-rose-200/70 dark:border-rose-800/60 p-3">
+                <div className="text-[10px] font-semibold text-rose-700 dark:text-rose-300">
+                  {lang === 'bn' ? 'মোট ধার দেওয়া' : 'Total Loans Out'}
+                </div>
+                <div className="text-base font-extrabold text-rose-900 dark:text-rose-200 tabular-nums mt-0.5">
+                  {formatCurrency(orgFundSummary.totalLoanDisbursed, currency, lang)}
+                </div>
+              </div>
+              <div className="rounded-2xl bg-sky-50/80 dark:bg-sky-950/40 border border-sky-200/70 dark:border-sky-800/60 p-3">
+                <div className="text-[10px] font-semibold text-sky-800 dark:text-sky-300">
+                  {lang === 'bn' ? 'মোট পরিশোধিত' : 'Total Repaid'}
+                </div>
+                <div className="text-base font-extrabold text-sky-950 dark:text-sky-200 tabular-nums mt-0.5">
+                  {formatCurrency(orgFundSummary.totalLoanRepaid, currency, lang)}
+                </div>
+              </div>
+            </div>
+          </section>
+        )}
+
+        {/* Compact Public Interest-Free Loans Widget (0% Interest) */}
+        {firebaseUser && isActiveMember && (
+          <section className="rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-4 space-y-3 shadow-xs">
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <h2 className="text-xs font-extrabold text-slate-900 dark:text-slate-100 uppercase tracking-wide flex items-center gap-1.5">
+                  <HandCoins className="w-3.5 h-3.5 text-emerald-700 dark:text-amber-400" />
+                  {lang === 'bn' ? 'ধার / ঋণ (০% সুদ)' : 'Loans / Dhar (0% Interest)'}
+                </h2>
+                <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">
+                  {toLocalDigits(orgFundSummary.activeCount, lang)}{' '}
+                  {lang === 'bn' ? 'টি চলমান' : 'active'} ·{' '}
+                  {formatCurrency(orgFundSummary.totalActiveDue, currency, lang)}{' '}
+                  {lang === 'bn' ? 'বাকি' : 'due'} ·{' '}
+                  {toLocalDigits(orgFundSummary.clearedCount, lang)}{' '}
+                  {lang === 'bn' ? 'টি পরিশোধিত' : 'cleared'}
+                </p>
+              </div>
+              <button
+                onClick={() => navigate('loans')}
+                className="text-[11px] font-semibold text-emerald-800 dark:text-emerald-400 inline-flex items-center gap-0.5 shrink-0"
+              >
+                {t('viewAll')}
+                <ChevronRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+            {publicLoans.length > 0 ? (
+              <div className="space-y-2">
+                {publicLoans.slice(0, 2).map((ln) => {
+                  const meta = getLoanStatusMeta(ln.status, lang);
+                  return (
+                    <button
+                      key={ln.id}
+                      onClick={() => navigate('loans')}
+                      className="w-full text-left rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700/70 px-3 py-2.5 flex items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate">
+                          {ln.memberName}
+                        </div>
+                        <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
+                          {formatCurrency(ln.amount, currency, lang)} · {toLocalDigits(ln.durationMonths, lang)}m · 0% Int.
+                        </div>
+                      </div>
+                      <span className={`px-2 py-0.5 rounded-full text-[9px] font-bold border shrink-0 ${meta.cls}`}>
+                        {meta.shortLabel}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            ) : (
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                {lang === 'bn'
+                  ? 'এখনো কোনো ঋণের রেকর্ড নেই। সব ঋণ ০% সুদে ও সবার জন্য উন্মুক্ত।'
+                  : 'No loans recorded yet. All loans are 0% interest and openly visible to members.'}
+              </p>
+            )}
+          </section>
         )}
 
         {/* Pending approval banner */}
@@ -504,6 +705,10 @@ export function HomePage({ navigate }: { navigate: (r: AppRoute) => void }) {
       </div>
 
       <NoticeDetailModal notice={selectedNotice} onClose={() => setSelectedNotice(null)} />
+      <ManualDepositSheet
+        isOpen={showManualDeposit}
+        onClose={() => setShowManualDeposit(false)}
+      />
     </div>
   );
 }

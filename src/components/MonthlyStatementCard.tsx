@@ -17,7 +17,7 @@ import {
   downloadAdminMonthlyReportPdf,
   downloadPersonalStatementPdf,
 } from '../services/pdfService';
-import type { InstallmentRecord, LoanRequest } from '../types';
+import type { InstallmentRecord, LedgerEntry, LoanRequest } from '../types';
 import { formatCurrency, toLocalDigits } from '../utils/format';
 import { formatBillingMonth, getCurrentBillingMonth } from '../utils/loanUtils';
 
@@ -31,6 +31,8 @@ export function MonthlyStatementCard() {
   const [viewMode, setViewMode] = useState<'personal' | 'org'>('personal');
   const [deposits, setDeposits] = useState<InstallmentRecord[]>([]);
   const [loans, setLoans] = useState<LoanRequest[]>([]);
+  const [ledger, setLedger] = useState<LedgerEntry[]>([]);
+  const [publicLoans, setPublicLoans] = useState<LoanRequest[]>([]);
   const [generatingPdf, setGeneratingPdf] = useState(false);
 
   // Strict privacy: regular members query ONLY their own records; admins may inspect org totals
@@ -76,11 +78,56 @@ export function MonthlyStatementCard() {
       () => setLoans([])
     );
 
+    const unsubLedger = onSnapshot(
+      query(collection(firestore, 'ledger_entries'), limit(400)),
+      (snap) => {
+        setLedger(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<LedgerEntry, 'id'>) })));
+      },
+      () => setLedger([])
+    );
+
+    const unsubPublicLoans = onSnapshot(
+      query(collection(firestore, 'loan_requests'), limit(200)),
+      (snap) => {
+        setPublicLoans(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<LoanRequest, 'id'>) })));
+      },
+      () => setPublicLoans([])
+    );
+
     return () => {
       unsubDep();
       unsubLoans();
+      unsubLedger();
+      unsubPublicLoans();
     };
   }, [firebaseUser?.uid, isActiveMember, isAdmin, viewMode]);
+
+  const orgSummary = useMemo(() => {
+    let totalCollected = 0;
+    let totalIncome = 0;
+    let totalExpense = 0;
+    for (const e of ledger) {
+      const amt = Number(e.amount || 0);
+      if (e.type === 'income') {
+        totalIncome += amt;
+        if (e.category !== 'Loan Repayment') totalCollected += amt;
+      } else {
+        totalExpense += amt;
+      }
+    }
+    const totalLoanDisbursed = publicLoans
+      .filter((l) => l.status === 'disbursed' || l.status === 'completed')
+      .reduce((s, l) => s + Number(l.amount || 0), 0);
+    const totalLoanRepaid = publicLoans
+      .filter((l) => l.status === 'disbursed' || l.status === 'completed')
+      .reduce((s, l) => s + Number(l.paidAmount || 0), 0);
+    return {
+      totalCollected,
+      totalLoanDisbursed,
+      totalLoanRepaid,
+      availableBalance: totalIncome - totalExpense,
+    };
+  }, [ledger, publicLoans]);
 
   const monthKeyOf = (rec: InstallmentRecord) =>
     rec.billingMonth || `${rec.year}-${String(rec.month).padStart(2, '0')}`;
@@ -158,9 +205,20 @@ export function MonthlyStatementCard() {
               org: orgSettings,
               billingMonth: selectedMonth,
               grandMonthlyTotal: monthlySum,
-              grandCumulativeTotal: cumulativeSum,
+              grandCumulativeTotal: orgSummary.totalCollected || cumulativeSum,
               activeLoanTotal: activeLoanBalance,
+              totalLoanDisbursed: orgSummary.totalLoanDisbursed,
+              totalLoanRepaid: orgSummary.totalLoanRepaid,
+              availableNetBalance: orgSummary.availableBalance,
               rows: memberBreakdown,
+              loanRows: publicLoans.map((l) => ({
+                memberName: l.memberName,
+                memberId: l.memberId || '—',
+                amount: Number(l.amount || 0),
+                paid: Number(l.paidAmount || 0),
+                remaining: Number(l.remainingBalance || 0),
+                status: l.status,
+              })),
               lang,
             })
           : await downloadPersonalStatementPdf({
@@ -171,16 +229,22 @@ export function MonthlyStatementCard() {
               cumulativeDeposits: cumulativeSum,
               loanBalance: activeLoanBalance,
               deposits: monthDeposits.map((d) => ({
-                dateLabel: formatBillingMonth(monthKeyOf(d), 'en'),
+                dateLabel: d.date || formatBillingMonth(monthKeyOf(d), 'en'),
                 amount: Number(d.amount || 0),
                 receiptNumber: d.receiptNumber,
+                method: d.method || (d.isManualEntry ? 'CASH' : 'ONLINE'),
+                note: d.note || undefined,
               })),
               loans: loans.map((l) => ({
                 loanId: l.id || 'LOAN',
                 amount: Number(l.amount || 0),
+                paid: Number(l.paidAmount || 0),
                 remaining: Number(l.remainingBalance || 0),
                 status: l.status,
+                durationMonths: l.durationMonths,
+                reason: l.reason,
               })),
+              orgSummary,
               lang,
             });
 

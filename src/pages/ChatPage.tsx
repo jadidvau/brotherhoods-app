@@ -6,7 +6,6 @@ import {
   Bookmark,
   CalendarPlus,
   Camera,
-  CheckCheck,
   Copy,
   Download,
   Edit2,
@@ -36,6 +35,7 @@ import {
   addDoc,
   collection,
   doc,
+  getDocs,
   limit,
   onSnapshot,
   orderBy,
@@ -43,6 +43,7 @@ import {
   serverTimestamp,
   setDoc,
   updateDoc,
+  where,
 } from 'firebase/firestore';
 import { db } from '../config/firebase';
 import { useAuth } from '../context/AuthContext';
@@ -56,6 +57,20 @@ import {
   detectMentionTrigger,
 } from '../components/MentionAutocomplete';
 import { MembersOnlyGate } from '../components/MembersOnlyGate';
+import {
+  MessageInfoSheet,
+  MessageReceiptTicks,
+  SeenByRow,
+} from '../components/MessageReceiptUI';
+import {
+  buildReceiptMemberDirectory,
+  computeLastSeenViewersByMessage,
+  getMessageReceiptStatus,
+  getOtherDeliveredOnlyUids,
+  getOtherSeenUids,
+  queueMessagesDelivered,
+  queueMessagesSeen,
+} from '../services/chatReceiptService';
 import { sendPushNotification } from '../services/pushService';
 import { compressImageFile, safeFileName, uploadFileToStorage } from '../services/storageService';
 import type {
@@ -65,6 +80,7 @@ import type {
   ChatMessage,
   EventItem,
   PollItem,
+  PublicMember,
 } from '../types';
 import { formatRelativeDateGroup, formatTime } from '../utils/format';
 import { formatFriendlyError } from '../utils/firestoreErrors';
@@ -116,6 +132,7 @@ export function ChatPage({
   const [activeGroup, setActiveGroup] = useState<ChatGroup | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [groupMembers, setGroupMembers] = useState<ChatGroupMember[]>([]);
+  const [publicMembers, setPublicMembers] = useState<PublicMember[]>([]);
   const [typingUsers, setTypingUsers] = useState<string[]>([]);
 
   const [text, setText] = useState('');
@@ -126,6 +143,7 @@ export function ChatPage({
   const [replyTo, setReplyTo] = useState<ChatMessage | null>(null);
   const [editingMsg, setEditingMsg] = useState<ChatMessage | null>(null);
   const [selectedMsg, setSelectedMsg] = useState<ChatMessage | null>(null);
+  const [infoMsg, setInfoMsg] = useState<ChatMessage | null>(null);
   const [showSearch, setShowSearch] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
   const [showInfo, setShowInfo] = useState(false);
@@ -231,6 +249,38 @@ export function ChatPage({
     };
   }, [activeGroup?.id, firebaseUser?.uid]);
 
+  // One-time lightweight roster fetch for resolving Seen/Delivered member names & avatars
+  useEffect(() => {
+    if (!db || !isActiveMember) return;
+    let cancelled = false;
+    getDocs(query(collection(db, 'public_members'), where('status', '==', 'active'), limit(200)))
+      .then((snap) => {
+        if (cancelled) return;
+        setPublicMembers(snap.docs.map((d) => d.data() as PublicMember));
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [isActiveMember]);
+
+  // Mark received messages as delivered and (only when tab is visible) mark visible messages as seen
+  useEffect(() => {
+    if (!activeGroup?.id || !firebaseUser?.uid || messages.length === 0) return;
+    const gid = activeGroup.id;
+    const uid = firebaseUser.uid;
+    queueMessagesDelivered(gid, messages, uid);
+    queueMessagesSeen(gid, messages, uid);
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        queueMessagesSeen(gid, messages, uid);
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => document.removeEventListener('visibilitychange', onVisibilityChange);
+  }, [activeGroup?.id, firebaseUser?.uid, messages]);
+
   // Lazy-load real polls only when Poll modal opens
   useEffect(() => {
     if (!showPollModal || !db || !isActiveMember) return;
@@ -294,6 +344,37 @@ export function ChatPage({
   const knownMemberNames = useMemo(
     () => groupMembers.map((m) => m.memberName).filter(Boolean),
     [groupMembers]
+  );
+
+  const receiptDirectory = useMemo(
+    () => buildReceiptMemberDirectory(groupMembers, publicMembers, messages),
+    [groupMembers, publicMembers, messages]
+  );
+
+  const lastSeenByMsgMap = useMemo(
+    () => computeLastSeenViewersByMessage(displayedMessages),
+    [displayedMessages]
+  );
+
+  const latestMyMsgId = useMemo(() => {
+    if (!firebaseUser?.uid) return '';
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      const m = messages[i];
+      if (m.id && m.senderId === firebaseUser.uid && !m.deleted && m.type !== 'system') {
+        return m.id;
+      }
+    }
+    return '';
+  }, [messages, firebaseUser?.uid]);
+
+  const liveSelectedMsg = useMemo(
+    () => (selectedMsg?.id ? messages.find((m) => m.id === selectedMsg.id) || selectedMsg : null),
+    [selectedMsg, messages]
+  );
+
+  const liveInfoMsg = useMemo(
+    () => (infoMsg?.id ? messages.find((m) => m.id === infoMsg.id) || infoMsg : null),
+    [infoMsg, messages]
   );
 
   if (!firebaseUser || !isActiveMember) {
@@ -365,7 +446,10 @@ export function ChatPage({
       reactions: {},
       edited: false,
       deleted: false,
-      seenByCount: 1,
+      deliveredTo: [],
+      seenBy: [],
+      seenAt: {},
+      seenByCount: 0,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
       ...payload,
@@ -1085,9 +1169,10 @@ export function ChatPage({
             const isMine = msg.senderId === firebaseUser.uid;
             const reactionEntries = Object.entries(msg.reactions || {}).filter(([, arr]) => arr.length > 0);
             const isBookmarked = Boolean(msg.id && savedIds.includes(msg.id));
+            const viewerUidsHere = msg.id ? lastSeenByMsgMap.get(msg.id) || [] : [];
 
             return (
-              <div key={msg.id} className="space-y-2">
+              <div key={msg.id} className="space-y-1.5">
                 {showDate && (
                   <div className="flex justify-center">
                     <span className="text-[10px] font-semibold px-3 py-1 rounded-lg bg-white/85 dark:bg-slate-800 text-slate-500 dark:text-slate-300 shadow-xs">
@@ -1263,7 +1348,14 @@ export function ChatPage({
                         {isBookmarked && <Bookmark className="w-2.5 h-2.5 fill-current text-amber-400" />}
                         {msg.edited && <span>{t('edited')}</span>}
                         <span>{formatTime(msg.createdAt, lang)}</span>
-                        {isMine && <CheckCheck className="w-3.5 h-3.5 text-amber-300" />}
+                        {isMine && !msg.deleted && (
+                          <MessageReceiptTicks
+                            status={getMessageReceiptStatus(msg)}
+                            lang={lang}
+                            showLabel={msg.id === latestMyMsgId}
+                            onDark
+                          />
+                        )}
                       </div>
 
                       {reactionEntries.length > 0 && (
@@ -1280,6 +1372,17 @@ export function ChatPage({
                       )}
                     </div>
                   </div>
+                )}
+
+                {msg.type !== 'system' && !msg.deleted && viewerUidsHere.length > 0 && (
+                  <SeenByRow
+                    viewerUids={viewerUidsHere}
+                    directory={receiptDirectory}
+                    lang={lang}
+                    align={isMine ? 'end' : 'start'}
+                    maxNames={3}
+                    onClick={() => setInfoMsg(msg)}
+                  />
                 )}
               </div>
             );
@@ -1493,14 +1596,44 @@ export function ChatPage({
       )}
 
       {/* Message Action Sheet */}
-      {selectedMsg && (
+      {liveSelectedMsg && (
         <div className="fixed inset-0 z-50 bg-black/45 flex items-end justify-center" onClick={() => setSelectedMsg(null)}>
           <div className="w-full max-w-[460px] rounded-t-3xl bg-white dark:bg-slate-900 p-5 space-y-4 animate-sheet-up pb-safe border-t border-slate-200 dark:border-slate-800" onClick={(e) => e.stopPropagation()}>
+            {/* Inline Message Info / Receipt Status Summary */}
+            {!liveSelectedMsg.deleted && (
+              <button
+                type="button"
+                onClick={() => {
+                  setInfoMsg(liveSelectedMsg);
+                  setSelectedMsg(null);
+                }}
+                className="w-full flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-2xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200/80 dark:border-slate-700 text-left hover:border-emerald-500/50 transition-colors"
+              >
+                <div className="min-w-0">
+                  <div className="text-xs font-bold text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
+                    <Info className="w-3.5 h-3.5 text-emerald-700 dark:text-amber-300 shrink-0" />
+                    <span>{lang === 'bn' ? 'মেসেজের তথ্য' : 'Message Info'}</span>
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
+                    {lang === 'bn'
+                      ? `দেখেছেন: ${getOtherSeenUids(liveSelectedMsg).length} · পৌঁছেছে: ${getOtherDeliveredOnlyUids(liveSelectedMsg).length}`
+                      : `Seen by ${getOtherSeenUids(liveSelectedMsg).length} · Delivered to ${getOtherDeliveredOnlyUids(liveSelectedMsg).length}`}
+                  </div>
+                </div>
+                <MessageReceiptTicks
+                  status={getMessageReceiptStatus(liveSelectedMsg)}
+                  lang={lang}
+                  showLabel
+                  onDark={false}
+                />
+              </button>
+            )}
+
             <div className="flex justify-around">
               {REACTION_EMOJIS.map((emoji) => (
                 <button
                   key={emoji}
-                  onClick={() => void toggleReaction(selectedMsg, emoji)}
+                  onClick={() => void toggleReaction(liveSelectedMsg, emoji)}
                   className="text-2xl p-2 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 transition-transform active:scale-125"
                 >
                   {emoji}
@@ -1508,32 +1641,32 @@ export function ChatPage({
               ))}
             </div>
             <div className="grid grid-cols-2 gap-2 text-xs font-semibold text-slate-800 dark:text-slate-100">
-              <button onClick={() => { setReplyTo(selectedMsg); setSelectedMsg(null); }} className="min-h-[42px] rounded-xl bg-slate-100 dark:bg-slate-800 flex items-center justify-center gap-2">
+              <button onClick={() => { setReplyTo(liveSelectedMsg); setSelectedMsg(null); }} className="min-h-[42px] rounded-xl bg-slate-100 dark:bg-slate-800 flex items-center justify-center gap-2">
                 <Reply className="w-4 h-4" />{t('reply')}
               </button>
-              {!selectedMsg.deleted && (
-                <button onClick={() => toggleSaveBookmark(selectedMsg)} className="min-h-[42px] rounded-xl bg-slate-100 dark:bg-slate-800 flex items-center justify-center gap-2">
-                  <Bookmark className={`w-4 h-4 ${selectedMsg.id && savedIds.includes(selectedMsg.id) ? 'fill-amber-400 text-amber-500' : ''}`} />
-                  {selectedMsg.id && savedIds.includes(selectedMsg.id) ? t('unsaveMessage') : t('saveMessage')}
+              {!liveSelectedMsg.deleted && (
+                <button onClick={() => toggleSaveBookmark(liveSelectedMsg)} className="min-h-[42px] rounded-xl bg-slate-100 dark:bg-slate-800 flex items-center justify-center gap-2">
+                  <Bookmark className={`w-4 h-4 ${liveSelectedMsg.id && savedIds.includes(liveSelectedMsg.id) ? 'fill-amber-400 text-amber-500' : ''}`} />
+                  {liveSelectedMsg.id && savedIds.includes(liveSelectedMsg.id) ? t('unsaveMessage') : t('saveMessage')}
                 </button>
               )}
-              {selectedMsg.text && (
-                <button onClick={async () => { await navigator.clipboard.writeText(selectedMsg.text || ''); showToast(t('copied'), 'success'); setSelectedMsg(null); }} className="min-h-[42px] rounded-xl bg-slate-100 dark:bg-slate-800 flex items-center justify-center gap-2">
+              {liveSelectedMsg.text && (
+                <button onClick={async () => { await navigator.clipboard.writeText(liveSelectedMsg.text || ''); showToast(t('copied'), 'success'); setSelectedMsg(null); }} className="min-h-[42px] rounded-xl bg-slate-100 dark:bg-slate-800 flex items-center justify-center gap-2">
                   <Copy className="w-4 h-4" />{t('copy')}
                 </button>
               )}
-              {selectedMsg.senderId === firebaseUser.uid && !selectedMsg.deleted && selectedMsg.type === 'text' && (
-                <button onClick={() => { setEditingMsg(selectedMsg); setText(selectedMsg.text || ''); setSelectedMsg(null); }} className="min-h-[42px] rounded-xl bg-slate-100 dark:bg-slate-800 flex items-center justify-center gap-2">
+              {liveSelectedMsg.senderId === firebaseUser.uid && !liveSelectedMsg.deleted && liveSelectedMsg.type === 'text' && (
+                <button onClick={() => { setEditingMsg(liveSelectedMsg); setText(liveSelectedMsg.text || ''); setSelectedMsg(null); }} className="min-h-[42px] rounded-xl bg-slate-100 dark:bg-slate-800 flex items-center justify-center gap-2">
                   <Edit2 className="w-4 h-4" />{t('edit')}
                 </button>
               )}
-              {isAdmin && !selectedMsg.deleted && (
-                <button onClick={() => void pinMessage(selectedMsg)} className="min-h-[42px] rounded-xl bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 flex items-center justify-center gap-2">
+              {isAdmin && !liveSelectedMsg.deleted && (
+                <button onClick={() => void pinMessage(liveSelectedMsg)} className="min-h-[42px] rounded-xl bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 flex items-center justify-center gap-2">
                   <Pin className="w-4 h-4" />{t('pin')}
                 </button>
               )}
-              {(selectedMsg.senderId === firebaseUser.uid || isAdmin) && !selectedMsg.deleted && (
-                <button onClick={() => void deleteMessage(selectedMsg)} className="min-h-[42px] rounded-xl bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300 flex items-center justify-center gap-2">
+              {(liveSelectedMsg.senderId === firebaseUser.uid || isAdmin) && !liveSelectedMsg.deleted && (
+                <button onClick={() => void deleteMessage(liveSelectedMsg)} className="min-h-[42px] rounded-xl bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300 flex items-center justify-center gap-2">
                   <Trash2 className="w-4 h-4" />{t('delete')}
                 </button>
               )}
@@ -1541,6 +1674,15 @@ export function ChatPage({
           </div>
         </div>
       )}
+
+      {/* Full Message Info / Seen By Bottom Sheet */}
+      <MessageInfoSheet
+        message={liveInfoMsg}
+        directory={receiptDirectory}
+        lang={lang}
+        currentUid={firebaseUser.uid}
+        onClose={() => setInfoMsg(null)}
+      />
 
       {/* Friendly Bilingual Microphone Permission Modal */}
       {showMicModal && (

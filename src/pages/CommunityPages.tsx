@@ -805,7 +805,14 @@ export function MembersPage({ navigate }: { navigate: (r: AppRoute) => void }) {
             <div key={m.uid} className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-3.5 flex items-center gap-3">
               <Avatar src={m.photoUrl} name={m.fullName} size="md" />
               <div className="min-w-0 flex-1">
-                <div className="text-sm font-bold text-slate-900 dark:text-slate-100 truncate">{m.fullName}</div>
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <div className="text-sm font-bold text-slate-900 dark:text-slate-100 truncate">{m.fullName}</div>
+                  {m.role === 'manager' && (
+                    <span className="px-1.5 py-0.5 rounded-full bg-amber-100 dark:bg-amber-950/70 border border-amber-400/60 text-amber-800 dark:text-amber-300 text-[9px] font-extrabold uppercase shrink-0">
+                      Manager
+                    </span>
+                  )}
+                </div>
                 <div className="text-xs text-amber-700 dark:text-amber-300 truncate">
                   {lang === 'bn' ? m.designationBn || m.designation || m.role : m.designation || m.role}
                 </div>
@@ -1231,7 +1238,7 @@ export function AboutPage({ navigate }: { navigate: (r: AppRoute) => void }) {
   useEffect(() => {
     if (!db) return;
     return onSnapshot(
-      query(collection(db, 'public_members'), where('role', 'in', ['committee', 'admin', 'super_admin']), limit(50)),
+      query(collection(db, 'public_members'), where('role', 'in', ['committee', 'manager', 'admin', 'super_admin']), limit(50)),
       (snap) => setCommittee(snap.docs.map((d) => d.data() as PublicMember)),
       () => {}
     );
@@ -1290,8 +1297,15 @@ export function AboutPage({ navigate }: { navigate: (r: AppRoute) => void }) {
             {committee.map((m) => (
               <div key={m.uid} className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3.5 flex items-center gap-3">
                 <Avatar src={m.photoUrl} name={m.fullName} size="md" />
-                <div>
-                  <div className="text-sm font-bold text-slate-900 dark:text-slate-100">{m.fullName}</div>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5">
+                    <div className="text-sm font-bold text-slate-900 dark:text-slate-100 truncate">{m.fullName}</div>
+                    {m.role === 'manager' && (
+                      <span className="px-1.5 py-0.5 rounded-full bg-amber-100 dark:bg-amber-950/70 border border-amber-400/60 text-amber-800 dark:text-amber-300 text-[9px] font-extrabold uppercase shrink-0">
+                        Manager
+                      </span>
+                    )}
+                  </div>
                   <div className="text-xs font-medium text-amber-700 dark:text-amber-300">
                     {lang === 'bn' ? m.designationBn || m.designation || m.role : m.designation || m.role}
                   </div>

@@ -68,7 +68,7 @@ const SPLASH_SEEN_KEY = 'bh_splash_seen';
 const AUTO_UPDATE_DEDUPE_MS = 1500;
 
 function AppShell() {
-  const { firebaseUser, profile, authReady, isActiveMember, isAdmin } = useAuth();
+  const { firebaseUser, profile, authReady, isActiveMember, isAdmin, isFinanceOfficer } = useAuth();
   const canViewMemberContent = Boolean(firebaseUser && isActiveMember);
   const { lang, t } = useLanguage();
 
@@ -314,7 +314,7 @@ function AppShell() {
   // Bind verified member identity & tags in OneSignal for targeted @mention & admin push
   useEffect(() => {
     if (!firebaseUser?.uid || !isActiveMember) return;
-    const role = isAdmin ? 'admin' : profile?.role || 'member';
+    const role = profile?.role || (isAdmin ? 'admin' : 'member');
     const memberId = profile?.memberId || '';
     void bindOneSignalUser({
       uid: firebaseUser.uid,
@@ -446,9 +446,9 @@ function AppShell() {
     };
   }, [canViewMemberContent]);
 
-  // Admin-only real-time alerts & badge count for new loan requests
+  // Admin & Manager real-time alerts & badge count for new loan requests
   useEffect(() => {
-    if (!db || !isAdmin) {
+    if (!db || !isFinanceOfficer) {
       setPendingLoansCount(0);
       return;
     }
@@ -487,7 +487,7 @@ function AppShell() {
       () => setPendingLoansCount(0)
     );
     return () => unsub();
-  }, [isAdmin]);
+  }, [isFinanceOfficer]);
 
   if (!isFirebaseConfigured) {
     return <FirebaseSetupScreen />;
@@ -644,7 +644,7 @@ function AppShell() {
                 const badgeCount =
                   item.id === 'notices'
                     ? unseenNoticesCount
-                    : item.id === 'profile' && isAdmin
+                    : item.id === 'profile' && isFinanceOfficer
                       ? pendingLoansCount
                       : 0;
                 return (

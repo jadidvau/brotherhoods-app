@@ -87,13 +87,20 @@ export function DigitalIdCard({ user, org }: DigitalIdCardProps) {
           />
           <div className="min-w-0 flex-1 space-y-1">
             <h3 className="text-base font-bold text-white truncate">{user.fullName}</h3>
-            <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-amber-300">
-              <Award className="w-3.5 h-3.5 shrink-0" />
-              <span className="truncate">
-                {lang === 'bn'
-                  ? user.designationBn || user.designation || user.role
-                  : user.designation || user.role}
-              </span>
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-amber-300">
+                <Award className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">
+                  {lang === 'bn'
+                    ? user.designationBn || user.designation || user.role
+                    : user.designation || user.role}
+                </span>
+              </div>
+              {user.role === 'manager' && (
+                <span className="px-2 py-0.5 rounded-full bg-amber-400/20 border border-amber-300/60 text-amber-200 text-[9px] font-extrabold uppercase tracking-wider">
+                  {lang === 'bn' ? 'ম্যানেজার' : 'Manager'}
+                </span>
+              )}
             </div>
             <div className="text-xs text-emerald-100/90 font-mono-data pt-0.5">
               {user.memberId || t('pending')}

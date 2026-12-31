@@ -273,8 +273,28 @@ export async function downloadPersonalStatementPdf(params: {
   monthlyDeposits: number;
   cumulativeDeposits: number;
   loanBalance: number;
-  deposits: { dateLabel: string; amount: number; receiptNumber?: string; method?: string }[];
-  loans: { loanId: string; amount: number; remaining: number; status: string }[];
+  deposits: {
+    dateLabel: string;
+    amount: number;
+    receiptNumber?: string;
+    method?: string;
+    note?: string;
+  }[];
+  loans: {
+    loanId: string;
+    amount: number;
+    paid?: number;
+    remaining: number;
+    status: string;
+    durationMonths?: number;
+    reason?: string;
+  }[];
+  orgSummary?: {
+    totalCollected: number;
+    totalLoanDisbursed: number;
+    totalLoanRepaid: number;
+    availableBalance: number;
+  };
   lang?: 'en' | 'bn';
 }): Promise<PdfSaveResult> {
   const doc = new jsPDF({
@@ -331,7 +351,7 @@ export async function downloadPersonalStatementPdf(params: {
       color: SLATE_DARK,
     },
     {
-      label: 'ACTIVE LOAN BALANCE',
+      label: 'ACTIVE LOAN DUE (0% INT.)',
       value: `${currencyLabel}${params.loanBalance.toFixed(2)}`,
       color: params.loanBalance > 0 ? [190, 18, 60] : [4, 120, 87],
     },
@@ -344,23 +364,23 @@ export async function downloadPersonalStatementPdf(params: {
     doc.roundedRect(x, 77, 56, 22, 2.5, 2.5, 'FD');
     doc.setTextColor(...SLATE_MUTED);
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(6.5);
+    doc.setFontSize(6.4);
     doc.text(k.label, x + 4, 84.5);
     doc.setTextColor(...k.color);
-    doc.setFontSize(10.5);
+    doc.setFontSize(10.2);
     doc.text(k.value, x + 4, 93.5);
   });
 
-  // Deposits AutoTable
+  // Deposits AutoTable (includes manual cash & online entries)
   doc.setTextColor(...SLATE_DARK);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(10.5);
-  doc.text(`Itemized Approved Payments (${params.billingMonth})`, 16, 111);
+  doc.text(`Itemized Approved Deposits (${params.billingMonth})`, 16, 111);
 
   autoTable(doc, {
     startY: 115,
     margin: { left: 16, right: 16 },
-    head: [['#', 'Billing Month', 'Receipt No.', 'Status', 'Amount']],
+    head: [['#', 'Date / Month', 'Receipt No.', 'Method', 'Note', 'Amount']],
     body:
       params.deposits.length > 0
         ? params.deposits.map((d, idx) => [
@@ -368,67 +388,112 @@ export async function downloadPersonalStatementPdf(params: {
             d.dateLabel,
             d.receiptNumber || '—',
             (d.method || 'PAID').toUpperCase(),
+            (d.note || '—').slice(0, 28),
             `${currencyLabel}${d.amount.toFixed(2)}`,
           ])
-        : [['—', 'No approved deposits recorded for this month.', '—', '—', `${currencyLabel}0.00`]],
-    foot: [['', 'TOTAL FOR MONTH', '', '', `${currencyLabel}${params.monthlyDeposits.toFixed(2)}`]],
+        : [['—', 'No approved deposits recorded for this month.', '—', '—', '—', `${currencyLabel}0.00`]],
+    foot: [['', 'TOTAL FOR MONTH', '', '', '', `${currencyLabel}${params.monthlyDeposits.toFixed(2)}`]],
     theme: 'striped',
     headStyles: {
       fillColor: EMERALD,
       textColor: GOLD,
       fontStyle: 'bold',
-      fontSize: 8.5,
+      fontSize: 8.2,
     },
     bodyStyles: {
-      fontSize: 8.5,
+      fontSize: 8,
       textColor: SLATE_DARK,
     },
     footStyles: {
       fillColor: EMERALD_LIGHT,
       textColor: EMERALD,
       fontStyle: 'bold',
-      fontSize: 9,
+      fontSize: 8.8,
     },
     columnStyles: {
-      0: { cellWidth: 12, halign: 'center' },
-      4: { halign: 'right', cellWidth: 36 },
+      0: { cellWidth: 9, halign: 'center' },
+      5: { halign: 'right', cellWidth: 30 },
     },
   });
 
+  let cursorY =
+    ((doc as unknown as { lastAutoTable?: { finalY?: number } }).lastAutoTable?.finalY ?? 155) + 10;
+
   // Loans AutoTable (if any)
   if (params.loans.length > 0) {
-    const nextY =
-      ((doc as unknown as { lastAutoTable?: { finalY?: number } }).lastAutoTable?.finalY ?? 155) + 12;
     doc.setTextColor(...SLATE_DARK);
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(10.5);
-    doc.text('Active & Historical Loan Summary', 16, nextY);
+    doc.text('My Interest-Free Loans (0% Interest) & Repayment Summary', 16, cursorY);
 
     autoTable(doc, {
-      startY: nextY + 4,
+      startY: cursorY + 4,
       margin: { left: 16, right: 16 },
-      head: [['Loan Ref', 'Status', 'Total Amount', 'Remaining Balance']],
+      head: [['Loan Ref', 'Plan', 'Status', 'Total', 'Paid', 'Due']],
       body: params.loans.map((ln) => [
         `#${ln.loanId.slice(0, 8).toUpperCase()}`,
-        ln.status.replace(/_/g, ' ').toUpperCase(),
-        `${currencyLabel}${ln.amount.toFixed(2)}`,
-        `${currencyLabel}${ln.remaining.toFixed(2)}`,
+        ln.durationMonths ? `${ln.durationMonths}m (0%)` : '0% Int.',
+        ln.status === 'disbursed'
+          ? 'ACTIVE DUE'
+          : ln.status === 'completed'
+            ? 'CLEARED'
+            : ln.status.replace(/_/g, ' ').toUpperCase(),
+        `${currencyLabel}${ln.amount.toFixed(0)}`,
+        `${currencyLabel}${(ln.paid ?? Math.max(0, ln.amount - ln.remaining)).toFixed(0)}`,
+        `${currencyLabel}${ln.remaining.toFixed(0)}`,
       ]),
       theme: 'grid',
       headStyles: {
         fillColor: EMERALD_DARK,
         textColor: GOLD,
         fontStyle: 'bold',
-        fontSize: 8.5,
+        fontSize: 8.2,
       },
       bodyStyles: {
-        fontSize: 8.5,
+        fontSize: 8,
         textColor: SLATE_DARK,
       },
       columnStyles: {
-        2: { halign: 'right' },
         3: { halign: 'right' },
+        4: { halign: 'right' },
+        5: { halign: 'right' },
       },
+    });
+    cursorY =
+      ((doc as unknown as { lastAutoTable?: { finalY?: number } }).lastAutoTable?.finalY ?? cursorY + 30) + 10;
+  }
+
+  // Organization Grand Total Summary (Public transparent summary)
+  if (params.orgSummary) {
+    if (cursorY > 235) {
+      doc.addPage();
+      cursorY = 20;
+    }
+    doc.setFillColor(236, 253, 245);
+    doc.setDrawColor(...EMERALD);
+    doc.setLineWidth(0.35);
+    doc.roundedRect(16, cursorY, 178, 30, 2.5, 2.5, 'FD');
+
+    doc.setTextColor(...EMERALD);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8.5);
+    doc.text('ORGANIZATION FUND GRAND TOTAL SUMMARY (PUBLIC)', 21, cursorY + 7);
+
+    const orgItems = [
+      { label: 'TOTAL COLLECTED', val: `${currencyLabel}${params.orgSummary.totalCollected.toFixed(0)}` },
+      { label: 'TOTAL LOANS OUT', val: `${currencyLabel}${params.orgSummary.totalLoanDisbursed.toFixed(0)}` },
+      { label: 'TOTAL REPAID', val: `${currencyLabel}${params.orgSummary.totalLoanRepaid.toFixed(0)}` },
+      { label: 'NET BALANCE', val: `${currencyLabel}${params.orgSummary.availableBalance.toFixed(0)}` },
+    ];
+    orgItems.forEach((it, i) => {
+      const ox = 21 + i * 43;
+      doc.setTextColor(...SLATE_MUTED);
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(6.2);
+      doc.text(it.label, ox, cursorY + 16);
+      doc.setTextColor(...(i === 3 ? EMERALD : SLATE_DARK));
+      doc.setFontSize(9.5);
+      doc.text(it.val, ox, cursorY + 23);
     });
   }
 
@@ -445,18 +510,187 @@ export async function downloadPersonalStatementPdf(params: {
   );
 }
 
+export async function downloadPublicLoansSummaryPdf(params: {
+  org: OrganizationSettings | null;
+  loans: {
+    id: string;
+    memberName: string;
+    memberId: string;
+    amount: number;
+    reason: string;
+    durationMonths: number;
+    paidAmount: number;
+    remainingBalance: number;
+    status: string;
+  }[];
+  installments?: {
+    loanId: string;
+    memberName: string;
+    installmentNumber: number;
+    totalInstallments: number;
+    dueMonth: string;
+    amount: number;
+    status: string;
+    repaymentMethod?: string | null;
+  }[];
+  lang?: 'en' | 'bn';
+}): Promise<PdfSaveResult> {
+  const doc = new jsPDF({
+    orientation: 'landscape',
+    unit: 'mm',
+    format: 'a4',
+  });
+  const currencyLabel = getCurrencyLabel(params.org);
+
+  doc.setFillColor(...EMERALD);
+  doc.rect(0, 0, 297, 30, 'F');
+  doc.setFillColor(...GOLD);
+  doc.rect(0, 30, 297, 1.3, 'F');
+
+  doc.setTextColor(...GOLD);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(16);
+  doc.text(params.org?.name || "Brotherhood'S", 14, 13.5);
+  doc.setTextColor(...EMERALD_LIGHT);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(9);
+  doc.text('PUBLIC INTEREST-FREE LOANS SUMMARY  ·  0% INTEREST (DHAR LEDGER)', 14, 21.5);
+  doc.setFontSize(7.8);
+  doc.text(`Generated: ${new Date().toLocaleDateString('en-GB')}`, 283, 21.5, { align: 'right' });
+
+  const totalDisbursed = params.loans
+    .filter((l) => l.status === 'disbursed' || l.status === 'completed')
+    .reduce((s, l) => s + Number(l.amount || 0), 0);
+  const totalRepaid = params.loans
+    .filter((l) => l.status === 'disbursed' || l.status === 'completed')
+    .reduce((s, l) => s + Number(l.paidAmount || 0), 0);
+  const totalActiveDue = params.loans
+    .filter((l) => l.status === 'disbursed')
+    .reduce((s, l) => s + Number(l.remainingBalance || 0), 0);
+  const clearedCount = params.loans.filter((l) => l.status === 'completed').length;
+
+  const kpis = [
+    { label: 'TOTAL DISBURSED (0% INT.)', value: `${currencyLabel}${totalDisbursed.toFixed(0)}` },
+    { label: 'TOTAL REPAID', value: `${currencyLabel}${totalRepaid.toFixed(0)}` },
+    { label: 'ACTIVE DUE OUTSTANDING', value: `${currencyLabel}${totalActiveDue.toFixed(0)}` },
+    { label: 'CLEARED LOANS', value: `${clearedCount} / ${params.loans.length}` },
+  ];
+  kpis.forEach((k, idx) => {
+    const x = 14 + idx * 68;
+    doc.setFillColor(248, 250, 252);
+    doc.setDrawColor(...(idx === 2 ? ([225, 29, 72] as [number, number, number]) : GOLD));
+    doc.roundedRect(x, 36, 64, 18, 2, 2, 'FD');
+    doc.setTextColor(...SLATE_MUTED);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(6.2);
+    doc.text(k.label, x + 4, 42.5);
+    doc.setTextColor(...SLATE_DARK);
+    doc.setFontSize(10.5);
+    doc.text(k.value, x + 4, 50);
+  });
+
+  const statusLabel = (s: string) => {
+    if (s === 'disbursed') return 'ACTIVE DUE';
+    if (s === 'completed') return 'CLEARED';
+    if (s === 'pending') return 'PENDING';
+    if (s === 'rejected') return 'REJECTED';
+    return s.replace(/_/g, ' ').toUpperCase();
+  };
+
+  autoTable(doc, {
+    startY: 60,
+    margin: { left: 14, right: 14 },
+    head: [['#', 'Borrower', 'Member ID', 'Reason / Purpose', 'Plan (0%)', 'Amount', 'Paid', 'Remaining Due', 'Status']],
+    body:
+      params.loans.length > 0
+        ? params.loans.map((l, idx) => [
+            String(idx + 1),
+            l.memberName,
+            l.memberId || '—',
+            (l.reason || '—').slice(0, 44),
+            `${l.durationMonths} Month${l.durationMonths === 1 ? '' : 's'}`,
+            `${currencyLabel}${Number(l.amount || 0).toFixed(0)}`,
+            `${currencyLabel}${Number(l.paidAmount || 0).toFixed(0)}`,
+            `${currencyLabel}${Number(l.remainingBalance || 0).toFixed(0)}`,
+            statusLabel(l.status),
+          ])
+        : [['—', 'No loan requests found.', '—', '—', '—', '—', '—', '—', '—']],
+    theme: 'striped',
+    headStyles: { fillColor: EMERALD, textColor: GOLD, fontStyle: 'bold', fontSize: 8 },
+    bodyStyles: { fontSize: 7.8, textColor: SLATE_DARK },
+    columnStyles: {
+      0: { cellWidth: 9, halign: 'center' },
+      5: { halign: 'right' },
+      6: { halign: 'right' },
+      7: { halign: 'right' },
+    },
+  });
+
+  if (params.installments && params.installments.length > 0) {
+    let nextY =
+      ((doc as unknown as { lastAutoTable?: { finalY?: number } }).lastAutoTable?.finalY ?? 120) + 10;
+    if (nextY > 170) {
+      doc.addPage();
+      nextY = 18;
+    }
+    doc.setTextColor(...SLATE_DARK);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(10);
+    doc.text('Installment Repayment Schedule', 14, nextY);
+
+    autoTable(doc, {
+      startY: nextY + 3,
+      margin: { left: 14, right: 14 },
+      head: [['Borrower', 'Loan Ref', 'Installment', 'Due Month', 'Amount', 'Method', 'Status']],
+      body: params.installments.map((inst) => [
+        inst.memberName,
+        `#${inst.loanId.slice(0, 6).toUpperCase()}`,
+        `#${inst.installmentNumber}/${inst.totalInstallments}`,
+        inst.dueMonth,
+        `${currencyLabel}${Number(inst.amount || 0).toFixed(0)}`,
+        inst.repaymentMethod ? inst.repaymentMethod.toUpperCase() : '—',
+        inst.status.replace(/_/g, ' ').toUpperCase(),
+      ]),
+      theme: 'grid',
+      headStyles: { fillColor: EMERALD_DARK, textColor: GOLD, fontStyle: 'bold', fontSize: 7.8 },
+      bodyStyles: { fontSize: 7.5, textColor: SLATE_DARK },
+      columnStyles: { 4: { halign: 'right' } },
+    });
+  }
+
+  doc.setTextColor(...SLATE_MUTED);
+  doc.setFontSize(7.2);
+  doc.text("Brotherhood'S Public Transparency Report — All Loans Are 0% Interest", 148.5, 202, {
+    align: 'center',
+  });
+
+  const today = new Date().toISOString().split('T')[0];
+  return saveAndSharePdf(doc, `brotherhoods-public-loans-${today}.pdf`, params.lang || 'en');
+}
+
 export async function downloadAdminMonthlyReportPdf(params: {
   org: OrganizationSettings | null;
   billingMonth: string; // YYYY-MM
   grandMonthlyTotal: number;
   grandCumulativeTotal: number;
   activeLoanTotal: number;
+  totalLoanDisbursed?: number;
+  totalLoanRepaid?: number;
+  availableNetBalance?: number;
   rows: {
     memberName: string;
     memberId: string;
     monthPaid: number;
     cumulativePaid: number;
     loanBalance: number;
+  }[];
+  loanRows?: {
+    memberName: string;
+    memberId: string;
+    amount: number;
+    paid: number;
+    remaining: number;
+    status: string;
   }[];
   lang?: 'en' | 'bn';
 }): Promise<PdfSaveResult> {
@@ -480,32 +714,39 @@ export async function downloadAdminMonthlyReportPdf(params: {
   doc.setTextColor(...EMERALD_LIGHT);
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(9.5);
-  doc.text(`ALL-MEMBERS MONTHLY SUMMARY REPORT  ·  ${params.billingMonth}`, 16, 23);
+  doc.text(`ADMIN ALL-MEMBERS FINANCIAL REPORT  ·  ${params.billingMonth}`, 16, 23);
   doc.setFontSize(8);
   doc.text(`Confidential Admin Report · Generated: ${new Date().toLocaleDateString('en-GB')}`, 16, 29.5);
 
-  // Grand KPI Row
+  // Grand KPI Row (4 cards)
+  const netBalance = params.availableNetBalance ?? Math.max(0, params.grandCumulativeTotal - params.activeLoanTotal);
   const kpis = [
-    { label: `ORG TOTAL (${params.billingMonth})`, value: `${currencyLabel}${params.grandMonthlyTotal.toFixed(2)}` },
-    { label: 'ALL-TIME DEPOSITS', value: `${currencyLabel}${params.grandCumulativeTotal.toFixed(2)}` },
-    { label: 'ACTIVE LOANS OUT', value: `${currencyLabel}${params.activeLoanTotal.toFixed(2)}` },
+    { label: `MONTH (${params.billingMonth})`, value: `${currencyLabel}${params.grandMonthlyTotal.toFixed(0)}` },
+    { label: 'ALL-TIME COLLECTED', value: `${currencyLabel}${params.grandCumulativeTotal.toFixed(0)}` },
+    { label: 'ACTIVE LOANS DUE', value: `${currencyLabel}${params.activeLoanTotal.toFixed(0)}` },
+    { label: 'NET BALANCE', value: `${currencyLabel}${netBalance.toFixed(0)}` },
   ];
   kpis.forEach((k, idx) => {
-    const x = 16 + idx * 61;
+    const x = 16 + idx * 45.5;
     doc.setFillColor(248, 250, 252);
-    doc.setDrawColor(...(idx === 0 ? GOLD : ([203, 213, 225] as [number, number, number])));
-    doc.roundedRect(x, 42, 56, 20, 2.5, 2.5, 'FD');
+    doc.setDrawColor(...(idx === 3 ? EMERALD : idx === 0 ? GOLD : ([203, 213, 225] as [number, number, number])));
+    doc.roundedRect(x, 42, 42.5, 20, 2.2, 2.2, 'FD');
     doc.setTextColor(...SLATE_MUTED);
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(6.5);
-    doc.text(k.label, x + 4, 49);
+    doc.setFontSize(5.7);
+    doc.text(k.label, x + 3, 49);
     doc.setTextColor(...EMERALD);
-    doc.setFontSize(10.5);
-    doc.text(k.value, x + 4, 57);
+    doc.setFontSize(9.5);
+    doc.text(k.value, x + 3, 57);
   });
 
+  doc.setTextColor(...SLATE_DARK);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(10);
+  doc.text('Per-Member Deposit Breakdown (Manual Cash + Online)', 16, 70);
+
   autoTable(doc, {
-    startY: 70,
+    startY: 73,
     margin: { left: 16, right: 16 },
     head: [['#', 'Member Name', 'Member ID', 'Month Paid', 'Grand Total', 'Active Loan']],
     body:
@@ -553,6 +794,44 @@ export async function downloadAdminMonthlyReportPdf(params: {
       5: { halign: 'right' },
     },
   });
+
+  if (params.loanRows && params.loanRows.length > 0) {
+    let nextY =
+      ((doc as unknown as { lastAutoTable?: { finalY?: number } }).lastAutoTable?.finalY ?? 150) + 10;
+    if (nextY > 235) {
+      doc.addPage();
+      nextY = 20;
+    }
+    doc.setTextColor(...SLATE_DARK);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(10);
+    doc.text(
+      `Loan Ledger (0% Interest) · Disbursed: ${currencyLabel}${(params.totalLoanDisbursed ?? 0).toFixed(0)} · Repaid: ${currencyLabel}${(params.totalLoanRepaid ?? 0).toFixed(0)}`,
+      16,
+      nextY
+    );
+    autoTable(doc, {
+      startY: nextY + 3,
+      margin: { left: 16, right: 16 },
+      head: [['Borrower', 'Member ID', 'Loan Amount', 'Paid', 'Due', 'Status']],
+      body: params.loanRows.map((l) => [
+        l.memberName,
+        l.memberId || '—',
+        `${currencyLabel}${l.amount.toFixed(0)}`,
+        `${currencyLabel}${l.paid.toFixed(0)}`,
+        `${currencyLabel}${l.remaining.toFixed(0)}`,
+        l.status === 'disbursed' ? 'ACTIVE DUE' : l.status === 'completed' ? 'CLEARED' : l.status.toUpperCase(),
+      ]),
+      theme: 'grid',
+      headStyles: { fillColor: EMERALD_DARK, textColor: GOLD, fontStyle: 'bold', fontSize: 8 },
+      bodyStyles: { fontSize: 7.8, textColor: SLATE_DARK },
+      columnStyles: {
+        2: { halign: 'right' },
+        3: { halign: 'right' },
+        4: { halign: 'right' },
+      },
+    });
+  }
 
   doc.setTextColor(...SLATE_MUTED);
   doc.setFontSize(7.5);

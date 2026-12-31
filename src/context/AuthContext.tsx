@@ -32,7 +32,7 @@ import type {
   ThemeMode,
   UserProfile,
 } from '../types';
-import { isAdminRole, mobileToAuthEmail, normalizeMobile } from '../utils/format';
+import { isAdminRole, isManagerRole, mobileToAuthEmail, normalizeMobile } from '../utils/format';
 import { LANG_STORAGE_KEY, useLanguage } from './LanguageContext';
 import { THEME_STORAGE_KEY, useTheme } from './ThemeContext';
 import { logoutOneSignalUser } from '../services/oneSignalService';
@@ -55,6 +55,8 @@ interface AuthContextValue {
   firebaseUser: User | null;
   profile: UserProfile | null;
   isAdmin: boolean;
+  isManager: boolean;
+  isFinanceOfficer: boolean;
   isActiveMember: boolean;
   authReady: boolean;
   bootstrapInitialized: boolean | null;
@@ -76,6 +78,8 @@ const AuthContext = createContext<AuthContextValue>({
   firebaseUser: null,
   profile: null,
   isAdmin: false,
+  isManager: false,
+  isFinanceOfficer: false,
   isActiveMember: false,
   authReady: false,
   bootstrapInitialized: null,
@@ -259,6 +263,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         firebaseUser?.email === 'shareyourthoughtssendmail@gmail.com'
     );
 
+  const isManager = !isAdmin && isManagerRole(profile?.role) && profile?.status === 'active';
+  const isFinanceOfficer = isAdmin || isManager;
   const isActiveMember = isAdmin || profile?.status === 'active';
 
   const loginWithIdentifier = async (identifier: string, password: string) => {
@@ -460,6 +466,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         firebaseUser,
         profile,
         isAdmin,
+        isManager,
+        isFinanceOfficer,
         isActiveMember,
         authReady,
         bootstrapInitialized,

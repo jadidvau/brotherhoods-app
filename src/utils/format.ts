@@ -120,10 +120,38 @@ export function isAdminRole(role?: string | null): boolean {
   return role === 'admin' || role === 'super_admin';
 }
 
+export function isManagerRole(role?: string | null): boolean {
+  return role === 'manager';
+}
+
+export function isFinanceOfficerRole(role?: string | null): boolean {
+  return isAdminRole(role) || isManagerRole(role);
+}
+
+export function getRoleLabel(role?: string | null, lang: Language = 'en'): string {
+  switch (role) {
+    case 'super_admin':
+      return lang === 'bn' ? 'সুপার অ্যাডমিন' : 'Super Admin';
+    case 'admin':
+      return lang === 'bn' ? 'অ্যাডমিন' : 'Admin';
+    case 'manager':
+      return lang === 'bn' ? 'ম্যানেজার' : 'Manager';
+    case 'committee':
+      return lang === 'bn' ? 'কমিটি' : 'Committee';
+    case 'applicant':
+      return lang === 'bn' ? 'আবেদনকারী' : 'Applicant';
+    default:
+      return lang === 'bn' ? 'সদস্য' : 'Member';
+  }
+}
+
 export const BLOOD_GROUPS = ['A+', 'A-', 'B+', 'B-', 'O+', 'O-', 'AB+', 'AB-'] as const;
 
 export const LEDGER_CATEGORIES = [
+  'Deposit',
   'Installments',
+  'Loan Disbursement',
+  'Loan Repayment',
   'Donations',
   'Programs & Events',
   'Charity & Relief',
@@ -134,7 +162,10 @@ export const LEDGER_CATEGORIES = [
 ] as const;
 
 export const LEDGER_CATEGORIES_BN: Record<string, string> = {
+  Deposit: 'ফান্ড জমা',
   Installments: 'মাসিক চাঁদা',
+  'Loan Disbursement': 'ঋণ প্রদান (ধার)',
+  'Loan Repayment': 'ঋণ পরিশোধ',
   Donations: 'বিশেষ অনুদান',
   'Programs & Events': 'অনুষ্ঠান ও ইভেন্ট',
   'Charity & Relief': 'ত্রাণ ও জনসেবা',
